@@ -13,8 +13,8 @@ use soroban_sdk::{
 
 use crate::errors::EscrowError;
 use crate::events::{
-    BountyCancelled, BountyClaimed, BountyCreated, BountyExpired, BountyFinalized, ClaimSlashed,
-    ReplicationSubmitted, SubmissionRejected, VerdictCast,
+    BountyCancelled, BountyClaimed, BountyCreated, BountyExpired, BountyFinalized, BountyToppedUp,
+    ClaimSlashed, ReplicationSubmitted, SubmissionRejected, VerdictCast,
 };
 use crate::types::{
     BPS_DENOMINATOR, Bounty, BountyStatus, DataKey, EscrowConfig, INSTANCE_BUMP_AMOUNT,
@@ -333,6 +333,54 @@ impl BountyEscrow {
         .publish(env);
 
         Ok(bounty_id)
+    }
+
+    /// Increases `reward_amount` on an `Open` bounty prior to claim deadline.
+    /// Restricted to the original sponsor so cancel/expiry refunds remain single-recipient.
+    pub fn top_up_bounty(
+        env: &Env,
+        sponsor: Address,
+        bounty_id: u64,
+        additional_amount: i128,
+    ) -> Result<i128, EscrowError> {
+        if additional_amount <= 0 {
+            return Err(EscrowError::InvalidAmount);
+        }
+        let cfg = read_config(env)?;
+        let mut bounty = read_bounty(env, bounty_id)?;
+        if bounty.status != BountyStatus::Open {
+            return Err(EscrowError::InvalidStatus);
+        }
+        if bounty.sponsor != sponsor {
+            return Err(EscrowError::UnauthorizedClaimant);
+        }
+        let now = env.ledger().timestamp();
+        if now >= bounty.claim_deadline {
+            return Err(EscrowError::InvalidDeadline);
+        }
+        sponsor.require_auth();
+
+        let new_reward = bounty
+            .reward_amount
+            .checked_add(additional_amount)
+            .ok_or(EscrowError::Overflow)?;
+
+        let token_client = token::Client::new(env, &cfg.token);
+        token_client.transfer(&sponsor, env.current_contract_address(), &additional_amount);
+
+        bounty.reward_amount = new_reward;
+        save_bounty(env, &bounty);
+        extend_instance(env);
+
+        BountyToppedUp {
+            bounty_id,
+            sponsor,
+            additional_amount,
+            new_reward_amount: new_reward,
+        }
+        .publish(env);
+
+        Ok(new_reward)
     }
 
     pub fn cancel_bounty(env: &Env, sponsor: Address, bounty_id: u64) -> Result<(), EscrowError> {

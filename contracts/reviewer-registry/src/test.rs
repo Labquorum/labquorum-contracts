@@ -1,4 +1,8 @@
-use soroban_sdk::{Address, BytesN, Env, symbol_short, testutils::Address as _};
+use soroban_sdk::{
+    Address, BytesN, Env, symbol_short,
+    testutils::{Address as _, Events as _},
+    xdr,
+};
 
 use crate::errors::RegistryError;
 use crate::types::ProtocolParams;
@@ -116,4 +120,46 @@ fn test_domain_steward_isolation() {
         ),
         Err(Ok(RegistryError::UnauthorizedSteward))
     );
+}
+
+#[test]
+fn test_steward_and_params_updated_events() {
+    let env = Env::default();
+    env.mock_all_auths();
+
+    let id = env.register(ReviewerRegistry, ());
+    let client = ReviewerRegistryClient::new(&env, &id);
+    let admin = Address::generate(&env);
+    let steward = Address::generate(&env);
+
+    client.initialize(&admin, &default_params());
+    client.set_domain_steward(&symbol_short!("CS_SYS"), &Some(steward.clone()));
+    let steward_events = env.events().all().filter_by_contract(&id);
+    assert_eq!(steward_events.events().len(), 1);
+    let xdr::ContractEventBody::V0(sv0) = &steward_events.events()[0].body;
+    assert_eq!(
+        sv0.topics[0],
+        xdr::ScVal::Symbol(xdr::ScSymbol("steward_updated".try_into().unwrap()))
+    );
+    assert_eq!(
+        client.get_domain_steward(&symbol_short!("CS_SYS")),
+        Some(steward)
+    );
+
+    client.set_domain_steward(&symbol_short!("CS_SYS"), &None);
+    assert_eq!(env.events().all().filter_by_contract(&id).events().len(), 1);
+    assert_eq!(client.get_domain_steward(&symbol_short!("CS_SYS")), None);
+
+    let mut updated = default_params();
+    updated.min_bond_bps = 1_500;
+    updated.default_quorum_k = 3;
+    client.update_params(&updated);
+    let params_events = env.events().all().filter_by_contract(&id);
+    assert_eq!(params_events.events().len(), 1);
+    let xdr::ContractEventBody::V0(pv0) = &params_events.events()[0].body;
+    assert_eq!(
+        pv0.topics[0],
+        xdr::ScVal::Symbol(xdr::ScSymbol("params_updated".try_into().unwrap()))
+    );
+    assert_eq!(client.get_params(), updated);
 }

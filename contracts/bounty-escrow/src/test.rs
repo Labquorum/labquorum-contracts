@@ -1,7 +1,7 @@
 use soroban_sdk::{
     Address, BytesN, Env, String, symbol_short,
-    testutils::{Address as _, Ledger as _},
-    vec,
+    testutils::{Address as _, Events as _, Ledger as _},
+    vec, xdr,
 };
 
 use replication_registry::{ReplicationRegistry, ReplicationRegistryClient};
@@ -392,4 +392,87 @@ fn test_odd_three_way_split_and_batch_expire_pagination() {
     assert_eq!(page.len(), 2);
     assert_eq!(page.get(0).unwrap().id, b2);
     assert_eq!(page.get(1).unwrap().id, b3);
+}
+
+#[test]
+fn test_top_up_bounty_guards_and_event() {
+    let h = setup();
+    let artifact = BytesN::from_array(&h.env, &[15u8; 32]);
+    let bounty_id = h.escrow.create_bounty(
+        &h.sponsor,
+        &String::from_str(&h.env, "Top-Up Escrow Lab"),
+        &artifact,
+        &String::from_str(&h.env, "ipfs://rubric-topup"),
+        &symbol_short!("CS_SYS"),
+        &50_0000000,
+        &10_0000000,
+        &2u32,
+        &(1_000_000 + 10 * 86_400),
+    );
+
+    // Reject invalid amount and non-sponsor top-ups
+    assert_eq!(
+        h.escrow.try_top_up_bounty(&h.sponsor, &bounty_id, &0),
+        Err(Ok(EscrowError::InvalidAmount))
+    );
+    assert_eq!(
+        h.escrow
+            .try_top_up_bounty(&h.claimant, &bounty_id, &25_0000000),
+        Err(Ok(EscrowError::UnauthorizedClaimant))
+    );
+
+    // Valid sponsor top-up updates reward_amount, escrow balance, and emits BountyToppedUp
+    let new_reward = h.escrow.top_up_bounty(&h.sponsor, &bounty_id, &25_0000000);
+    let events = h.env.events().all().filter_by_contract(&h.escrow.address);
+    assert_eq!(events.events().len(), 1);
+    let xdr::ContractEventBody::V0(v0) = &events.events()[0].body;
+    assert_eq!(
+        v0.topics[0],
+        xdr::ScVal::Symbol(xdr::ScSymbol("bounty_topped_up".try_into().unwrap()))
+    );
+    assert_eq!(new_reward, 75_0000000);
+    assert_eq!(
+        h.escrow.get_bounty(&bounty_id).unwrap().reward_amount,
+        75_0000000
+    );
+    assert_eq!(h.token.balance(&h.escrow.address), 85_0000000);
+
+    // Cannot top up once claimed, and cancelling open topped-up bounty refunds full sum
+    let b2 = h.escrow.create_bounty(
+        &h.sponsor,
+        &String::from_str(&h.env, "Top-Up Cancel Lab"),
+        &artifact,
+        &String::from_str(&h.env, "ipfs://rubric-topup-cancel"),
+        &symbol_short!("CS_SYS"),
+        &20_0000000,
+        &5_0000000,
+        &2u32,
+        &(1_000_000 + 10 * 86_400),
+    );
+    h.escrow.top_up_bounty(&h.sponsor, &b2, &15_0000000);
+    h.escrow.cancel_bounty(&h.sponsor, &b2);
+
+    h.escrow.claim_bounty(&h.claimant, &bounty_id);
+    assert_eq!(
+        h.escrow
+            .try_top_up_bounty(&h.sponsor, &bounty_id, &10_0000000),
+        Err(Ok(EscrowError::InvalidStatus))
+    );
+    // Advancing past deadline blocks top-ups on still-Open bounties
+    let b3 = h.escrow.create_bounty(
+        &h.sponsor,
+        &String::from_str(&h.env, "Expired Top-Up Lab"),
+        &artifact,
+        &String::from_str(&h.env, "ipfs://rubric-topup-expired"),
+        &symbol_short!("CS_SYS"),
+        &20_0000000,
+        &5_0000000,
+        &2u32,
+        &(1_000_000 + 2 * 86_400),
+    );
+    h.env.ledger().set_timestamp(1_000_000 + 2 * 86_400 + 1);
+    assert_eq!(
+        h.escrow.try_top_up_bounty(&h.sponsor, &b3, &5_0000000),
+        Err(Ok(EscrowError::InvalidDeadline))
+    );
 }
