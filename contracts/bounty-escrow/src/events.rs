@@ -99,3 +99,14 @@ pub struct BountyExpired {
     pub sponsor_refund: i128,
     pub claimant_bond_refund: i128,
 }
+
+#[contractevent]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct BountyToppedUp {
+    #[topic]
+    pub bounty_id: u64,
+    #[topic]
+    pub sponsor: Address,
+    pub additional_reward: i128,
+    pub new_reward_amount: i128,
+}

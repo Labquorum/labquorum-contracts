@@ -473,3 +473,36 @@ fn test_fuzz_odd_splits_and_remainders() {
         }
     }
 }
+
+#[test]
+fn test_top_up_bounty() {
+    let h = setup();
+    let artifact = BytesN::from_array(&h.env, &[1u8; 32]);
+
+    let bounty_id = h.escrow.create_bounty(
+        &h.sponsor,
+        &String::from_str(&h.env, "Top Up Test"),
+        &artifact,
+        &String::from_str(&h.env, "ipfs://rubric"),
+        &symbol_short!("CS_SYS"),
+        &100_0000000,
+        &20_0000000,
+        &2u32,
+        &(1_000_000 + 30 * 86_400),
+    );
+
+    assert_eq!(h.token.balance(&h.escrow.address), 120_0000000);
+
+    let co_sponsor = Address::generate(&h.env);
+    h.token.mint(&co_sponsor, &50_0000000);
+
+    h.escrow.top_up_bounty(&co_sponsor, &bounty_id, &50_0000000);
+
+    let b = h.escrow.get_bounty(&bounty_id).unwrap();
+    assert_eq!(b.reward_amount, 150_0000000);
+    assert_eq!(h.token.balance(&h.escrow.address), 170_0000000);
+
+    h.escrow.claim_bounty(&h.claimant, &bounty_id);
+    let bond = 150_0000000 / 10;
+    assert_eq!(h.token.balance(&h.escrow.address), 170_0000000 + bond);
+}

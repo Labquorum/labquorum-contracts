@@ -335,6 +335,48 @@ impl BountyEscrow {
         Ok(bounty_id)
     }
 
+
+    pub fn top_up_bounty(
+        env: &Env,
+        sponsor: Address,
+        bounty_id: u64,
+        additional_reward: i128,
+    ) -> Result<(), EscrowError> {
+        let cfg = read_config(env)?;
+        sponsor.require_auth();
+
+        if additional_reward <= 0 {
+            return Err(EscrowError::InvalidAmount);
+        }
+
+        let mut bounty = read_bounty(env, bounty_id)?;
+        if bounty.status != BountyStatus::Open {
+            return Err(EscrowError::InvalidStatus);
+        }
+
+        bounty.reward_amount = bounty
+            .reward_amount
+            .checked_add(additional_reward)
+            .ok_or(EscrowError::Overflow)?;
+
+        let token_client = token::Client::new(env, &cfg.token);
+        token_client.transfer(&sponsor, &env.current_contract_address(), &additional_reward);
+
+        let key = DataKey::Bounty(bounty_id);
+        env.storage().persistent().set(&key, &bounty);
+        extend_persistent(env, &key);
+
+        events::BountyToppedUp {
+            bounty_id,
+            sponsor,
+            additional_reward,
+            new_reward_amount: bounty.reward_amount,
+        }
+        .publish(env);
+
+        Ok(())
+    }
+
     pub fn cancel_bounty(env: &Env, sponsor: Address, bounty_id: u64) -> Result<(), EscrowError> {
         let cfg = read_config(env)?;
         let mut bounty = read_bounty(env, bounty_id)?;
