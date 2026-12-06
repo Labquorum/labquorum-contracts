@@ -99,6 +99,12 @@ fn insert_reviewer(
 
 #[contractimpl]
 impl ReviewerRegistry {
+    /// Initializes protocol admin and governance parameters once.
+    ///
+    /// # Example
+    /// ```text
+    /// initialize(&admin, &ProtocolParams { min_bond_bps: 1000, ... })
+    /// ```
     pub fn initialize(
         env: &Env,
         admin: Address,
@@ -124,6 +130,7 @@ impl ReviewerRegistry {
         Ok(())
     }
 
+    /// Starts a two-step admin transfer by nominating a pending admin.
     pub fn nominate_admin(env: &Env, new_admin: Address) -> Result<(), RegistryError> {
         let admin = read_admin(env)?;
         admin.require_auth();
@@ -134,6 +141,7 @@ impl ReviewerRegistry {
         Ok(())
     }
 
+    /// Completes admin handoff when signed by the nominated address.
     pub fn accept_admin(env: &Env) -> Result<(), RegistryError> {
         let pending: Address = env
             .storage()
@@ -147,6 +155,7 @@ impl ReviewerRegistry {
         Ok(())
     }
 
+    /// Binds the authorized `BountyEscrow` contract allowed to record verdict statistics.
     pub fn set_escrow(env: &Env, escrow: Address) -> Result<(), RegistryError> {
         let admin = read_admin(env)?;
         admin.require_auth();
@@ -157,6 +166,7 @@ impl ReviewerRegistry {
         Ok(())
     }
 
+    /// Updates protocol bond and timeout parameters, emitting `ParamsUpdated`.
     pub fn update_params(env: &Env, params: ProtocolParams) -> Result<(), RegistryError> {
         let admin = read_admin(env)?;
         admin.require_auth();
@@ -175,6 +185,7 @@ impl ReviewerRegistry {
         Ok(())
     }
 
+    /// Assigns (`Some`) or revokes (`None`) an institutional steward for `domain`.
     pub fn set_domain_steward(
         env: &Env,
         domain: Symbol,
@@ -197,6 +208,7 @@ impl ReviewerRegistry {
         Ok(())
     }
 
+    /// Accredits a reviewer for `domain` (`ALL` grants cross-domain eligibility) as admin.
     pub fn register_reviewer(
         env: &Env,
         reviewer: Address,
@@ -208,6 +220,7 @@ impl ReviewerRegistry {
         insert_reviewer(env, reviewer, domain, affiliation_hash)
     }
 
+    /// Allows the delegated steward of `domain` to accredit a domain-scoped reviewer.
     pub fn register_reviewer_by_steward(
         env: &Env,
         steward: Address,
@@ -228,6 +241,7 @@ impl ReviewerRegistry {
         insert_reviewer(env, reviewer, domain, affiliation_hash)
     }
 
+    /// Returns the delegated steward address configured for `domain`, if any.
     pub fn get_domain_steward(env: &Env, domain: Symbol) -> Option<Address> {
         let key = DataKey::DomainSteward(domain);
         let addr = env.storage().persistent().get(&key);
@@ -237,6 +251,7 @@ impl ReviewerRegistry {
         addr
     }
 
+    /// Activates or suspends an accredited reviewer account as admin.
     pub fn set_reviewer_status(
         env: &Env,
         reviewer: Address,
@@ -260,6 +275,7 @@ impl ReviewerRegistry {
         Ok(())
     }
 
+    /// Increments verdict and quorum agreement counters; callable only by bound escrow contract.
     pub fn record_verdict_stats(
         env: &Env,
         reviewer: Address,
@@ -295,6 +311,7 @@ impl ReviewerRegistry {
         Ok(())
     }
 
+    /// Returns `true` if `reviewer` is active for `domain` (or accredited under `ALL`).
     pub fn is_active_reviewer(env: &Env, reviewer: Address, domain: Symbol) -> bool {
         let key = DataKey::Reviewer(reviewer);
         let Some(profile): Option<ReviewerProfile> = env.storage().persistent().get(&key) else {
@@ -304,6 +321,7 @@ impl ReviewerRegistry {
         profile.active && (profile.domain == domain || profile.domain == symbol_short!("ALL"))
     }
 
+    /// Returns a reviewer's accreditation profile and extends persistent TTL if present.
     pub fn get_reviewer(env: &Env, reviewer: Address) -> Option<ReviewerProfile> {
         let key = DataKey::Reviewer(reviewer);
         let profile = env.storage().persistent().get(&key);
@@ -313,6 +331,7 @@ impl ReviewerRegistry {
         profile
     }
 
+    /// Returns active protocol parameters (`min_bond_bps`, quorum, window durations).
     pub fn get_params(env: &Env) -> Result<ProtocolParams, RegistryError> {
         env.storage()
             .instance()
@@ -320,10 +339,12 @@ impl ReviewerRegistry {
             .ok_or(RegistryError::NotInitialized)
     }
 
+    /// Returns the active protocol admin address.
     pub fn get_admin(env: &Env) -> Result<Address, RegistryError> {
         read_admin(env)
     }
 
+    /// Returns total registered reviewers.
     pub fn reviewer_count(env: &Env) -> u64 {
         env.storage()
             .instance()

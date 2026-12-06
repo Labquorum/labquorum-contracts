@@ -104,6 +104,7 @@ fn mint_to_recipient(env: &Env, to: Address, amount: i128) -> Result<(), TokenEr
 
 #[contractimpl]
 impl TestFaucetToken {
+    /// Initializes SEP-41 token metadata and admin address.
     pub fn initialize(
         env: &Env,
         admin: Address,
@@ -123,6 +124,7 @@ impl TestFaucetToken {
         Ok(())
     }
 
+    /// Mints `amount` stroops to `to` under admin authorization.
     pub fn mint(env: &Env, to: Address, amount: i128) -> Result<(), TokenError> {
         let admin: Address = env
             .storage()
@@ -163,6 +165,7 @@ impl TestFaucetToken {
         Ok(recipients.len())
     }
 
+    /// Drips 100 test USDC to `to` once every 24 hours.
     pub fn faucet_drip(env: &Env, to: Address) -> Result<i128, TokenError> {
         if !env.storage().instance().has(&DataKey::Admin) {
             return Err(TokenError::NotInitialized);
@@ -232,10 +235,12 @@ impl TestFaucetToken {
         Ok(())
     }
 
+    /// Returns remaining token balance for `id`.
     pub fn balance(env: &Env, id: Address) -> i128 {
         read_bal(env, &id)
     }
 
+    /// Transfers `amount` tokens from `from` to `to`.
     pub fn transfer(env: &Env, from: Address, to: Address, amount: i128) -> Result<(), TokenError> {
         from.require_auth();
         if amount < 0 {

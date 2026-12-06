@@ -288,6 +288,7 @@ fn apply_bounty_top_up(
 
 #[contractimpl]
 impl BountyEscrow {
+    /// Initializes contract references (SEP-41 token, registries, and treasury).
     pub fn initialize(
         env: &Env,
         admin: Address,
@@ -313,6 +314,12 @@ impl BountyEscrow {
         Ok(())
     }
 
+    /// Locks `reward_amount + reviewer_pool` tokens and creates an `Open` replication bounty.
+    ///
+    /// # Example
+    /// ```text
+    /// create_bounty(&sponsor, &title, &artifact_sha256, &rubric_uri, &"CS_SYS", 100_0000000, 20_0000000, 2, deadline)
+    /// ```
     #[allow(clippy::too_many_arguments)]
     pub fn create_bounty(
         env: &Env,
@@ -433,6 +440,7 @@ impl BountyEscrow {
         apply_bounty_top_up(env, sponsor, bounty_id, reward_delta, pool_delta)
     }
 
+    /// Cancels an unclaimed `Open` bounty and refunds sponsor escrow.
     pub fn cancel_bounty(env: &Env, sponsor: Address, bounty_id: u64) -> Result<(), EscrowError> {
         let cfg = read_config(env)?;
         let mut bounty = read_bounty(env, bounty_id)?;
@@ -465,6 +473,7 @@ impl BountyEscrow {
         Ok(())
     }
 
+    /// Stakes the anti-sybil claim bond and assigns the claim window to `claimant`.
     pub fn claim_bounty(env: &Env, claimant: Address, bounty_id: u64) -> Result<(), EscrowError> {
         let cfg = read_config(env)?;
         let mut bounty = read_bounty(env, bounty_id)?;
@@ -510,6 +519,7 @@ impl BountyEscrow {
         Ok(())
     }
 
+    /// Slashes a claimant's bond after `claim_expires_at` passes without submission.
     pub fn slash_expired_claim(
         env: &Env,
         caller: Address,
@@ -567,6 +577,7 @@ impl BountyEscrow {
         Ok(())
     }
 
+    /// Submits replication evidence (`report_hash`, `report_uri`) and opens reviewer voting.
     pub fn submit_replication(
         env: &Env,
         claimant: Address,
@@ -614,6 +625,7 @@ impl BountyEscrow {
         Ok(())
     }
 
+    /// Records an accredited reviewer's verdict and settles funds once quorum is reached.
     pub fn cast_verdict(
         env: &Env,
         reviewer: Address,
@@ -816,6 +828,7 @@ impl BountyEscrow {
         Ok(())
     }
 
+    /// Refunds expired `Open` or unreviewed `Submitted` bounties back to sponsor and claimant.
     pub fn expire_bounty(env: &Env, caller: Address, bounty_id: u64) -> Result<(), EscrowError> {
         caller.require_auth();
         let cfg = read_config(env)?;
@@ -824,6 +837,7 @@ impl BountyEscrow {
         Ok(())
     }
 
+    /// Permissionlessly sweeps up to 20 bounty IDs, returning the count of newly expired bounties.
     pub fn batch_expire_bounties(
         env: &Env,
         caller: Address,
@@ -844,6 +858,7 @@ impl BountyEscrow {
         Ok(expired_count)
     }
 
+    /// Loads a single bounty record by ID and extends persistent TTL if found.
     pub fn get_bounty(env: &Env, bounty_id: u64) -> Option<Bounty> {
         let key = DataKey::Bounty(bounty_id);
         let bounty = env.storage().persistent().get(&key);
@@ -853,6 +868,7 @@ impl BountyEscrow {
         bounty
     }
 
+    /// Returns up to 25 bounties starting from 0-based `offset`.
     pub fn get_bounties_paginated(env: &Env, offset: u64, limit: u32) -> Vec<Bounty> {
         let mut out = Vec::new(env);
         let total = Self::bounty_count(env);
@@ -870,6 +886,7 @@ impl BountyEscrow {
         out
     }
 
+    /// Returns all reviewer verdict votes recorded for `bounty_id`.
     pub fn get_votes(env: &Env, bounty_id: u64) -> Vec<VoteRecord> {
         let voters_key = DataKey::BountyVoters(bounty_id);
         let voters: Vec<Address> = env

@@ -53,6 +53,7 @@ impl ReplicationRegistry {
         Ok(())
     }
 
+    /// Binds the authorized `BountyEscrow` contract allowed to mint certificates.
     pub fn set_escrow(env: &Env, escrow: Address) -> Result<(), RepRegistryError> {
         let admin = read_admin(env)?;
         admin.require_auth();
@@ -63,6 +64,7 @@ impl ReplicationRegistry {
         Ok(())
     }
 
+    /// Mints an immutable replication certificate on quorum settlement (`Reproduced` / `FailedToReproduce`).
     #[allow(clippy::too_many_arguments)]
     pub fn mint_certificate(
         env: &Env,
@@ -135,6 +137,7 @@ impl ReplicationRegistry {
         Ok(cert_id)
     }
 
+    /// Marks or clears `disputed` status on an existing certificate as protocol admin.
     pub fn flag_disputed(env: &Env, cert_id: u64, disputed: bool) -> Result<(), RepRegistryError> {
         let admin = read_admin(env)?;
         admin.require_auth();
@@ -154,6 +157,7 @@ impl ReplicationRegistry {
         Ok(())
     }
 
+    /// Fetches a single certificate by 1-based ID and extends its persistent TTL.
     pub fn get_certificate(env: &Env, cert_id: u64) -> Option<ReplicationCertificate> {
         let key = DataKey::Cert(cert_id);
         let cert = env.storage().persistent().get(&key);
@@ -163,6 +167,7 @@ impl ReplicationRegistry {
         cert
     }
 
+    /// Returns up to 25 certificates starting from 0-based `offset`.
     pub fn get_certificates_paginated(
         env: &Env,
         offset: u64,
