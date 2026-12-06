@@ -1,4 +1,4 @@
-use soroban_sdk::{symbol_short, testutils::Address as _, Address, BytesN, Env};
+use soroban_sdk::{Address, BytesN, Env, symbol_short, testutils::Address as _};
 
 use crate::errors::RegistryError;
 use crate::types::ProtocolParams;
@@ -108,7 +108,12 @@ fn test_domain_steward_isolation() {
     assert!(client.is_active_reviewer(&rev_ok, &symbol_short!("BIOMED")));
 
     assert_eq!(
-        client.try_register_reviewer_by_steward(&steward, &rev_wrong, &symbol_short!("CS_SYS"), &aff),
+        client.try_register_reviewer_by_steward(
+            &steward,
+            &rev_wrong,
+            &symbol_short!("CS_SYS"),
+            &aff
+        ),
         Err(Ok(RegistryError::UnauthorizedSteward))
     );
 }

@@ -7,13 +7,13 @@ pub mod types;
 #[cfg(test)]
 mod test;
 
-use soroban_sdk::{contract, contractimpl, Address, BytesN, Env, String, Symbol, Vec};
+use soroban_sdk::{Address, BytesN, Env, String, Symbol, Vec, contract, contractimpl};
 
 use crate::errors::RepRegistryError;
 use crate::events::{CertificateDisputed, CertificateMinted};
 use crate::types::{
-    DataKey, ReplicationCertificate, VerdictOutcome, INSTANCE_BUMP_AMOUNT,
-    INSTANCE_LIFETIME_THRESHOLD, PERSISTENT_BUMP_AMOUNT, PERSISTENT_LIFETIME_THRESHOLD,
+    DataKey, INSTANCE_BUMP_AMOUNT, INSTANCE_LIFETIME_THRESHOLD, PERSISTENT_BUMP_AMOUNT,
+    PERSISTENT_LIFETIME_THRESHOLD, ReplicationCertificate, VerdictOutcome,
 };
 
 #[contract]
@@ -135,11 +135,7 @@ impl ReplicationRegistry {
         Ok(cert_id)
     }
 
-    pub fn flag_disputed(
-        env: &Env,
-        cert_id: u64,
-        disputed: bool,
-    ) -> Result<(), RepRegistryError> {
+    pub fn flag_disputed(env: &Env, cert_id: u64, disputed: bool) -> Result<(), RepRegistryError> {
         let admin = read_admin(env)?;
         admin.require_auth();
 

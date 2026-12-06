@@ -7,15 +7,15 @@ pub mod types;
 #[cfg(test)]
 mod test;
 
-use soroban_sdk::{contract, contractimpl, symbol_short, Address, BytesN, Env, Symbol};
+use soroban_sdk::{Address, BytesN, Env, Symbol, contract, contractimpl, symbol_short};
 
 use crate::errors::RegistryError;
 use crate::events::{
     ParamsUpdated, RegistryInitialized, ReviewerRegistered, ReviewerStatusUpdated, StewardUpdated,
 };
 use crate::types::{
-    DataKey, ProtocolParams, ReviewerProfile, INSTANCE_BUMP_AMOUNT, INSTANCE_LIFETIME_THRESHOLD,
-    PERSISTENT_BUMP_AMOUNT, PERSISTENT_LIFETIME_THRESHOLD,
+    DataKey, INSTANCE_BUMP_AMOUNT, INSTANCE_LIFETIME_THRESHOLD, PERSISTENT_BUMP_AMOUNT,
+    PERSISTENT_LIFETIME_THRESHOLD, ProtocolParams, ReviewerProfile,
 };
 
 #[contract]
@@ -112,9 +112,7 @@ impl ReviewerRegistry {
 
         env.storage().instance().set(&DataKey::Admin, &admin);
         env.storage().instance().set(&DataKey::Params, &params);
-        env.storage()
-            .instance()
-            .set(&DataKey::ReviewerCount, &0u64);
+        env.storage().instance().set(&DataKey::ReviewerCount, &0u64);
         extend_instance(env);
 
         RegistryInitialized {

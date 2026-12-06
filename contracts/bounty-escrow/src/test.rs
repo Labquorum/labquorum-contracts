@@ -1,12 +1,12 @@
 use soroban_sdk::{
-    symbol_short,
+    Address, BytesN, Env, String, symbol_short,
     testutils::{Address as _, Ledger as _},
-    vec, Address, BytesN, Env, String,
+    vec,
 };
 
 use replication_registry::{ReplicationRegistry, ReplicationRegistryClient};
 use reviewer_registry::{
-    types::ProtocolParams as RegistryParams, ReviewerRegistry, ReviewerRegistryClient,
+    ReviewerRegistry, ReviewerRegistryClient, types::ProtocolParams as RegistryParams,
 };
 use test_faucet::{TestFaucetToken, TestFaucetTokenClient};
 
@@ -58,7 +58,7 @@ fn setup<'a>() -> Harness<'a> {
         &String::from_str(&env, "LabQuorum Test USDC"),
         &String::from_str(&env, "USDC"),
     );
-    token.mint(&sponsor, &1_000_0000000);
+    token.mint(&sponsor, &10_000_000_000);
     token.mint(&claimant, &500_0000000);
 
     rev_reg.initialize(
@@ -134,8 +134,12 @@ fn test_full_replication_quorum_flow() {
     );
 
     // r1 votes FailedToReproduce (dissenting), r2 & r3 vote Reproduced (quorum=2)
-    h.escrow
-        .cast_verdict(&h.r1, &bounty_id, &VerdictOutcome::FailedToReproduce, &notes);
+    h.escrow.cast_verdict(
+        &h.r1,
+        &bounty_id,
+        &VerdictOutcome::FailedToReproduce,
+        &notes,
+    );
     h.escrow
         .cast_verdict(&h.r2, &bounty_id, &VerdictOutcome::Reproduced, &notes);
     h.escrow
@@ -258,8 +262,11 @@ fn test_guards_conflict_double_vote_cancel_expire() {
         &(1_000_000 + 10 * 86_400),
     );
     h.escrow.cancel_bounty(&h.sponsor, &b1);
-    assert_eq!(h.escrow.get_bounty(&b1).unwrap().status, BountyStatus::Cancelled);
-    assert_eq!(h.token.balance(&h.sponsor), 1_000_0000000);
+    assert_eq!(
+        h.escrow.get_bounty(&b1).unwrap().status,
+        BountyStatus::Cancelled
+    );
+    assert_eq!(h.token.balance(&h.sponsor), 10_000_000_000);
 
     let b2 = h.escrow.create_bounty(
         &h.sponsor,
@@ -297,7 +304,10 @@ fn test_guards_conflict_double_vote_cancel_expire() {
     // Advance past 5-day review window without quorum -> expire returns bond + sponsor refund
     h.env.ledger().set_timestamp(1_000_000 + 5 * 86_400 + 1);
     h.escrow.expire_bounty(&h.admin, &b2);
-    assert_eq!(h.escrow.get_bounty(&b2).unwrap().status, BountyStatus::Expired);
+    assert_eq!(
+        h.escrow.get_bounty(&b2).unwrap().status,
+        BountyStatus::Expired
+    );
     assert_eq!(h.token.balance(&h.escrow.address), 0);
 }
 
@@ -372,7 +382,10 @@ fn test_odd_three_way_split_and_batch_expire_pagination() {
         .escrow
         .batch_expire_bounties(&h.admin, &vec![&h.env, b1, b2, b3]);
     assert_eq!(expired, 1);
-    assert_eq!(h.escrow.get_bounty(&b2).unwrap().status, BountyStatus::Expired);
+    assert_eq!(
+        h.escrow.get_bounty(&b2).unwrap().status,
+        BountyStatus::Expired
+    );
     assert_eq!(h.escrow.get_bounty(&b3).unwrap().status, BountyStatus::Open);
 
     let page = h.escrow.get_bounties_paginated(&1u64, &2u32);

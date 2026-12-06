@@ -1,4 +1,4 @@
-use soroban_sdk::{symbol_short, testutils::Address as _, Address, BytesN, Env, String};
+use soroban_sdk::{Address, BytesN, Env, String, symbol_short, testutils::Address as _};
 
 use crate::errors::RepRegistryError;
 use crate::types::VerdictOutcome;

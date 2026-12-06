@@ -1,4 +1,4 @@
-use soroban_sdk::{contractevent, Address, BytesN, Symbol};
+use soroban_sdk::{Address, BytesN, Symbol, contractevent};
 
 use crate::types::VerdictOutcome;
 

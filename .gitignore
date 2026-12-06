@@ -6,3 +6,4 @@ target/
 dist/
 deployed/
 *.wasm
+**/test_snapshots/

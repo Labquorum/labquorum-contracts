@@ -4,7 +4,7 @@
 mod test;
 
 use soroban_sdk::{
-    contract, contracterror, contractevent, contractimpl, contracttype, Address, Env, String,
+    Address, Env, String, contract, contracterror, contractevent, contractimpl, contracttype,
 };
 
 const INSTANCE_BUMP: u32 = 518_400;
@@ -139,10 +139,10 @@ impl TestFaucetToken {
         to.require_auth();
         let now = env.ledger().timestamp();
         let drip_key = DataKey::LastDrip(to.clone());
-        if let Some(last) = env.storage().persistent().get::<DataKey, u64>(&drip_key) {
-            if now < last.saturating_add(FAUCET_COOLDOWN_SECS) {
-                return Err(TokenError::FaucetCooldown);
-            }
+        if let Some(last) = env.storage().persistent().get::<DataKey, u64>(&drip_key)
+            && now < last.saturating_add(FAUCET_COOLDOWN_SECS)
+        {
+            return Err(TokenError::FaucetCooldown);
         }
         let next = read_bal(env, &to)
             .checked_add(FAUCET_DRIP_AMOUNT)
@@ -163,10 +163,13 @@ impl TestFaucetToken {
 
     pub fn allowance(env: &Env, from: Address, spender: Address) -> i128 {
         let key = DataKey::Allowance(from, spender);
-        if let Some(val) = env.storage().temporary().get::<DataKey, AllowanceValue>(&key) {
-            if val.expiration_ledger >= env.ledger().sequence() {
-                return val.amount;
-            }
+        if let Some(val) = env
+            .storage()
+            .temporary()
+            .get::<DataKey, AllowanceValue>(&key)
+            && val.expiration_ledger >= env.ledger().sequence()
+        {
+            return val.amount;
         }
         0
     }
@@ -190,7 +193,9 @@ impl TestFaucetToken {
         env.storage().temporary().set(&key, &val);
         let live_for = expiration_ledger.saturating_sub(env.ledger().sequence());
         if live_for > 0 {
-            env.storage().temporary().extend_ttl(&key, live_for, live_for);
+            env.storage()
+                .temporary()
+                .extend_ttl(&key, live_for, live_for);
         }
         ext_inst(env);
         Ok(())
@@ -245,7 +250,11 @@ impl TestFaucetToken {
             return Err(TokenError::InsufficientBalance);
         }
         let key = DataKey::Allowance(from.clone(), spender);
-        if let Some(mut val) = env.storage().temporary().get::<DataKey, AllowanceValue>(&key) {
+        if let Some(mut val) = env
+            .storage()
+            .temporary()
+            .get::<DataKey, AllowanceValue>(&key)
+        {
             val.amount = allowed.checked_sub(amount).ok_or(TokenError::Overflow)?;
             env.storage().temporary().set(&key, &val);
         }
@@ -274,7 +283,11 @@ impl TestFaucetToken {
         if bal < amount {
             return Err(TokenError::InsufficientBalance);
         }
-        write_bal(env, &from, bal.checked_sub(amount).ok_or(TokenError::Overflow)?);
+        write_bal(
+            env,
+            &from,
+            bal.checked_sub(amount).ok_or(TokenError::Overflow)?,
+        );
         ext_inst(env);
         Ok(())
     }
@@ -298,17 +311,28 @@ impl TestFaucetToken {
             return Err(TokenError::InsufficientBalance);
         }
         let key = DataKey::Allowance(from.clone(), spender);
-        if let Some(mut val) = env.storage().temporary().get::<DataKey, AllowanceValue>(&key) {
+        if let Some(mut val) = env
+            .storage()
+            .temporary()
+            .get::<DataKey, AllowanceValue>(&key)
+        {
             val.amount = allowed.checked_sub(amount).ok_or(TokenError::Overflow)?;
             env.storage().temporary().set(&key, &val);
         }
-        write_bal(env, &from, bal.checked_sub(amount).ok_or(TokenError::Overflow)?);
+        write_bal(
+            env,
+            &from,
+            bal.checked_sub(amount).ok_or(TokenError::Overflow)?,
+        );
         ext_inst(env);
         Ok(())
     }
 
     pub fn decimals(env: &Env) -> u32 {
-        env.storage().instance().get(&DataKey::Decimals).unwrap_or(7)
+        env.storage()
+            .instance()
+            .get(&DataKey::Decimals)
+            .unwrap_or(7)
     }
 
     pub fn name(env: &Env) -> String {

@@ -1,4 +1,4 @@
-use soroban_sdk::{contracttype, Address, BytesN, Symbol};
+use soroban_sdk::{Address, BytesN, Symbol, contracttype};
 
 pub const INSTANCE_BUMP_AMOUNT: u32 = 518_400; // ~30 days at 5s ledgers
 pub const INSTANCE_LIFETIME_THRESHOLD: u32 = 120_960; // ~7 days

@@ -8,7 +8,7 @@ pub mod types;
 mod test;
 
 use soroban_sdk::{
-    contract, contractclient, contractimpl, token, Address, BytesN, Env, String, Symbol, Vec,
+    Address, BytesN, Env, String, Symbol, Vec, contract, contractclient, contractimpl, token,
 };
 
 use crate::errors::EscrowError;
@@ -17,9 +17,9 @@ use crate::events::{
     ReplicationSubmitted, SubmissionRejected, VerdictCast,
 };
 use crate::types::{
-    Bounty, BountyStatus, DataKey, EscrowConfig, ProtocolParams, VerdictOutcome, VoteRecord,
-    BPS_DENOMINATOR, INSTANCE_BUMP_AMOUNT, INSTANCE_LIFETIME_THRESHOLD, PERSISTENT_BUMP_AMOUNT,
-    PERSISTENT_LIFETIME_THRESHOLD,
+    BPS_DENOMINATOR, Bounty, BountyStatus, DataKey, EscrowConfig, INSTANCE_BUMP_AMOUNT,
+    INSTANCE_LIFETIME_THRESHOLD, PERSISTENT_BUMP_AMOUNT, PERSISTENT_LIFETIME_THRESHOLD,
+    ProtocolParams, VerdictOutcome, VoteRecord,
 };
 
 #[contractclient(name = "ReviewerRegistryClient")]
@@ -29,8 +29,10 @@ pub trait ReviewerRegistryInterface {
     fn record_verdict_stats(env: Env, reviewer: Address, agreed_with_quorum: bool);
 }
 
+#[allow(clippy::too_many_arguments)]
 #[contractclient(name = "ReplicationRegistryClient")]
 pub trait ReplicationRegistryInterface {
+    #[allow(clippy::too_many_arguments)]
     fn mint_certificate(
         env: Env,
         bounty_id: u64,
@@ -104,6 +106,7 @@ fn compute_claim_bond(reward_amount: i128, params: &ProtocolParams) -> Result<i1
     })
 }
 
+#[allow(clippy::too_many_arguments)]
 fn distribute_pool_to_voters(
     env: &Env,
     token_client: &token::Client,
@@ -118,7 +121,11 @@ fn distribute_pool_to_voters(
     let mut concurring: Vec<Address> = Vec::new(env);
     for voter in voters.iter() {
         let vote_key = DataKey::Vote(bounty_id, voter.clone());
-        if let Some(vote) = env.storage().persistent().get::<DataKey, VoteRecord>(&vote_key) {
+        if let Some(vote) = env
+            .storage()
+            .persistent()
+            .get::<DataKey, VoteRecord>(&vote_key)
+        {
             let agreed = vote.verdict == winning_outcome;
             registry_client.record_verdict_stats(&voter, &agreed);
             if agreed {
@@ -164,11 +171,7 @@ fn clear_votes(env: &Env, bounty_id: u64, voters: &Vec<Address>) {
         .remove(&DataKey::BountyVoters(bounty_id));
 }
 
-fn expire_single_bounty(
-    env: &Env,
-    cfg: &EscrowConfig,
-    bounty_id: u64,
-) -> Result<(), EscrowError> {
+fn expire_single_bounty(env: &Env, cfg: &EscrowConfig, bounty_id: u64) -> Result<(), EscrowError> {
     let mut bounty = read_bounty(env, bounty_id)?;
     let now = env.ledger().timestamp();
     let token_client = token::Client::new(env, &cfg.token);
@@ -195,10 +198,10 @@ fn expire_single_bounty(
                 .ok_or(EscrowError::Overflow)?;
             let bond = bounty.claim_bond_held;
             bounty.claim_bond_held = 0;
-            if bond > 0 {
-                if let Some(claimant) = bounty.claimant.as_ref() {
-                    token_client.transfer(&escrow_addr, claimant, &bond);
-                }
+            if bond > 0
+                && let Some(claimant) = bounty.claimant.as_ref()
+            {
+                token_client.transfer(&escrow_addr, claimant, &bond);
             }
             (refund, bond)
         }
@@ -277,7 +280,7 @@ impl BountyEscrow {
             .checked_add(reviewer_pool)
             .ok_or(EscrowError::Overflow)?;
         let token_client = token::Client::new(env, &cfg.token);
-        token_client.transfer(&sponsor, &env.current_contract_address(), &total_deposit);
+        token_client.transfer(&sponsor, env.current_contract_address(), &total_deposit);
 
         let current: u64 = env
             .storage()
@@ -385,7 +388,7 @@ impl BountyEscrow {
 
         if bond > 0 {
             let token_client = token::Client::new(env, &cfg.token);
-            token_client.transfer(&claimant, &env.current_contract_address(), &bond);
+            token_client.transfer(&claimant, env.current_contract_address(), &bond);
         }
 
         let expires_at = now
@@ -441,7 +444,11 @@ impl BountyEscrow {
                 .ok_or(EscrowError::Overflow)?;
             save_bounty(env, &bounty);
             let token_client = token::Client::new(env, &cfg.token);
-            token_client.transfer(&env.current_contract_address(), &bounty.sponsor, &total_refund);
+            token_client.transfer(
+                &env.current_contract_address(),
+                &bounty.sponsor,
+                &total_refund,
+            );
         } else {
             bounty.status = BountyStatus::Open;
             bounty.reward_amount = bounty
@@ -646,10 +653,7 @@ impl BountyEscrow {
                 }
                 .publish(env);
             } else {
-                let replicator = bounty
-                    .claimant
-                    .clone()
-                    .ok_or(EscrowError::InvalidStatus)?;
+                let replicator = bounty.claimant.clone().ok_or(EscrowError::InvalidStatus)?;
                 let report_hash = bounty
                     .report_hash
                     .clone()
@@ -735,9 +739,7 @@ impl BountyEscrow {
         let mut expired_count = 0u32;
         for bounty_id in bounty_ids.iter() {
             if expire_single_bounty(env, &cfg, bounty_id).is_ok() {
-                expired_count = expired_count
-                    .checked_add(1)
-                    .ok_or(EscrowError::Overflow)?;
+                expired_count = expired_count.checked_add(1).ok_or(EscrowError::Overflow)?;
             }
         }
         extend_instance(env);

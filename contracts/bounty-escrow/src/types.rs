@@ -1,4 +1,4 @@
-use soroban_sdk::{contracttype, Address, BytesN, String, Symbol};
+use soroban_sdk::{Address, BytesN, String, Symbol, contracttype};
 
 pub const INSTANCE_BUMP_AMOUNT: u32 = 518_400;
 pub const INSTANCE_LIFETIME_THRESHOLD: u32 = 120_960;

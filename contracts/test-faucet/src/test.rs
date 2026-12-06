@@ -1,6 +1,6 @@
 use soroban_sdk::{
-    testutils::{Address as _, Ledger as _},
     Address, Env, String,
+    testutils::{Address as _, Ledger as _},
 };
 
 use crate::{TestFaucetToken, TestFaucetTokenClient, TokenError};
