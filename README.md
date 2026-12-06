@@ -1,6 +1,6 @@
 <p align="center">
-  <a href="https://github.com/smog123/labquorum-contracts/actions/workflows/ci.yml">
-    <img src="https://github.com/smog123/labquorum-contracts/actions/workflows/ci.yml/badge.svg" alt="CI" />
+  <a href="https://github.com/Labquorum/labquorum-contracts/actions/workflows/ci.yml">
+    <img src="https://github.com/Labquorum/labquorum-contracts/actions/workflows/ci.yml/badge.svg" alt="CI" />
   </a>
   <img src="https://img.shields.io/badge/soroban--sdk-30.0.0-blue" alt="soroban-sdk 30.0.0" />
   <img src="https://img.shields.io/badge/rust-1.99-orange" alt="rust 1.99" />
@@ -8,7 +8,7 @@
   <img src="https://img.shields.io/badge/tests-10%20passing-brightgreen" alt="10 tests passing" />
 </p>
 
-# LabQuorum — Contracts | [Documentation](https://smog123.github.io/labquorum-web/)
+# LabQuorum — Contracts | [Documentation](https://labquorum.github.io/labquorum-web/)
 
 > **Live on Stellar Testnet:** [BountyEscrow](https://stellar.expert/explorer/testnet/contract/CDO3F56WITCUE4OQR7FHC6JVDTCZWRMXFBY5GFLVUV3ONAAXG7DUBT34) · [ReviewerRegistry](https://stellar.expert/explorer/testnet/contract/CATCMBLXKXIOHGXTG3MPKCYT5UZGDRJFTBWQA6FWS74ZGCE7JRSJDOIB) · [ReplicationRegistry](https://stellar.expert/explorer/testnet/contract/CAWDL3YP6A5XTZMYBXZ7LUZG7URL3SSEZ57UHB2CUQLP6MRUNMN7KWX2) · [TestFaucet](https://stellar.expert/explorer/testnet/contract/CBXWVKT7XAEPVTUX23QG7Z6H75G4QBXRDDXUBJQW3SDZ7X4XW63JO2TX)
 
@@ -42,8 +42,8 @@ Deploy your own Testnet instance in dependency order:
 
 ## Related Repositories
 
-- [`labquorum-indexer`](https://github.com/smog123/labquorum-indexer) — Go Soroban RPC event indexer, PostgreSQL store, and REST API
-- [`labquorum-web`](https://github.com/smog123/labquorum-web) — TypeScript SDK (`@labquorum/sdk`), Next.js app, and documentation site
+- [`labquorum-indexer`](https://github.com/Labquorum/labquorum-indexer) — Go Soroban RPC event indexer, PostgreSQL store, and REST API
+- [`labquorum-web`](https://github.com/Labquorum/labquorum-web) — TypeScript SDK (`@labquorum/sdk`), Next.js app, and documentation site
 
 ## Maintainers
 
@@ -55,6 +55,6 @@ Deploy your own Testnet instance in dependency order:
 
 See [CONTRIBUTING.md](CONTRIBUTING.md) and [SECURITY.md](SECURITY.md).
 
-<a href="https://github.com/smog123/labquorum-contracts/graphs/contributors">
-  <img src="https://contrib.rocks/image?repo=smog123/labquorum-contracts" alt="Contributors" />
+<a href="https://github.com/Labquorum/labquorum-contracts/graphs/contributors">
+  <img src="https://contrib.rocks/image?repo=Labquorum/labquorum-contracts" alt="Contributors" />
 </a>

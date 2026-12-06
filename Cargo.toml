@@ -11,7 +11,7 @@ members = [
 version = "0.1.0"
 edition = "2024"
 license = "Apache-2.0"
-repository = "https://github.com/smog123/labquorum-contracts"
+repository = "https://github.com/Labquorum/labquorum-contracts"
 
 [workspace.dependencies]
 soroban-sdk = "30.0.0"

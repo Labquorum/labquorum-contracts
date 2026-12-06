@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-OWNER="${GITHUB_OWNER:-smog123}"
+OWNER="${GITHUB_OWNER:-Labquorum}"
 
 ensure_label() {
   local repo="$1" name="$2" color="$3" desc="$4"
