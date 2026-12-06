@@ -44,3 +44,11 @@ pub struct StewardUpdated {
     pub domain: Symbol,
     pub steward: Option<Address>,
 }
+
+#[contractevent]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct ReviewerAffiliationUpdated {
+    #[topic]
+    pub reviewer: Address,
+    pub affiliation_hash: BytesN<32>,
+}

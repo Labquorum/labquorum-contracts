@@ -797,3 +797,174 @@ fn test_commit_reveal_verdicts_and_tamper_rejection() {
     assert_eq!(h.token.balance(&h.r2), 10_0000000);
     assert_eq!(h.token.balance(&h.escrow.address), 0);
 }
+
+#[test]
+fn test_pending_verdict_rejected_in_cast_and_reveal() {
+    let h = setup();
+    let artifact = BytesN::from_array(&h.env, &[71u8; 32]);
+    let report = BytesN::from_array(&h.env, &[72u8; 32]);
+    let notes = BytesN::from_array(&h.env, &[73u8; 32]);
+    let salt = BytesN::from_array(&h.env, &[74u8; 32]);
+    let now = h.env.ledger().timestamp();
+
+    let id = h.escrow.create_bounty(
+        &h.sponsor,
+        &String::from_str(&h.env, "Pending Verdict Guard Lab"),
+        &artifact,
+        &String::from_str(&h.env, "ipfs://rubric-pending"),
+        &symbol_short!("CS_SYS"),
+        &60_0000000,
+        &10_0000000,
+        &2u32,
+        &(now + 10 * 86_400),
+    );
+    h.escrow.claim_bounty(&h.claimant, &id);
+    h.escrow.submit_replication(
+        &h.claimant,
+        &id,
+        &report,
+        &String::from_str(&h.env, "ipfs://rep-pending"),
+    );
+
+    assert_eq!(
+        h.escrow
+            .try_cast_verdict(&h.r1, &id, &VerdictOutcome::Pending, &notes),
+        Err(Ok(EscrowError::InvalidStatus))
+    );
+    assert_eq!(h.escrow.get_votes(&id).len(), 0);
+
+    let commitment = test_commit_digest(&h.env, 1, &notes, &salt);
+    h.escrow.commit_verdict(&h.r1, &id, &commitment);
+    assert_eq!(
+        h.escrow
+            .try_reveal_verdict(&h.r1, &id, &VerdictOutcome::Pending, &notes, &salt),
+        Err(Ok(EscrowError::InvalidStatus))
+    );
+    assert_eq!(
+        h.escrow.get_verdict_commitment(&id, &h.r1),
+        Some(commitment)
+    );
+    assert_eq!(h.escrow.get_votes(&id).len(), 0);
+}
+
+#[test]
+fn test_inconclusive_reveal_clears_votes_and_pending_commitments() {
+    let h = setup();
+    let artifact = BytesN::from_array(&h.env, &[81u8; 32]);
+    let report = BytesN::from_array(&h.env, &[82u8; 32]);
+    let notes = BytesN::from_array(&h.env, &[83u8; 32]);
+    let salt1 = BytesN::from_array(&h.env, &[84u8; 32]);
+    let salt2 = BytesN::from_array(&h.env, &[85u8; 32]);
+    let salt3 = BytesN::from_array(&h.env, &[86u8; 32]);
+    let now = h.env.ledger().timestamp();
+
+    let id = h.escrow.create_bounty(
+        &h.sponsor,
+        &String::from_str(&h.env, "Inconclusive Commit-Reveal Reopen Lab"),
+        &artifact,
+        &String::from_str(&h.env, "ipfs://rubric-inc-cr"),
+        &symbol_short!("CS_SYS"),
+        &100_0000000,
+        &20_0000000,
+        &2u32,
+        &(now + 20 * 86_400),
+    );
+    h.escrow.claim_bounty(&h.claimant, &id);
+    h.escrow.submit_replication(
+        &h.claimant,
+        &id,
+        &report,
+        &String::from_str(&h.env, "ipfs://rep-inc-cr"),
+    );
+
+    // Three reviewers commit; r1 and r2 reveal Inconclusive while r3 remains unrevealed
+    let c1 = test_commit_digest(&h.env, 3, &notes, &salt1);
+    let c2 = test_commit_digest(&h.env, 3, &notes, &salt2);
+    let c3 = test_commit_digest(&h.env, 1, &notes, &salt3);
+    h.escrow.commit_verdict(&h.r1, &id, &c1);
+    h.escrow.commit_verdict(&h.r2, &id, &c2);
+    h.escrow.commit_verdict(&h.r3, &id, &c3);
+
+    h.escrow
+        .reveal_verdict(&h.r1, &id, &VerdictOutcome::Inconclusive, &notes, &salt1);
+    h.escrow
+        .reveal_verdict(&h.r2, &id, &VerdictOutcome::Inconclusive, &notes, &salt2);
+
+    let reopened = h.escrow.get_bounty(&id).unwrap();
+    assert_eq!(reopened.status, BountyStatus::Open);
+    assert_eq!(reopened.reproduced_votes, 0);
+    assert_eq!(reopened.inconclusive_votes, 0);
+    assert_eq!(h.escrow.get_votes(&id).len(), 0);
+    // Unrevealed commitment from r3 must be cleared so r3 is not locked out next round
+    assert_eq!(h.escrow.get_verdict_commitment(&id, &h.r3), None);
+
+    // Next claim + submission cycle allows r3 to commit fresh
+    h.escrow.claim_bounty(&h.claimant, &id);
+    h.escrow.submit_replication(
+        &h.claimant,
+        &id,
+        &report,
+        &String::from_str(&h.env, "ipfs://rep-inc-cr-2"),
+    );
+    h.escrow.commit_verdict(&h.r3, &id, &c3);
+    assert_eq!(h.escrow.get_verdict_commitment(&id, &h.r3), Some(c3));
+}
+
+#[test]
+fn test_get_bounties_by_status_pagination() {
+    let h = setup();
+    let artifact = BytesN::from_array(&h.env, &[91u8; 32]);
+    let now = h.env.ledger().timestamp();
+
+    let id1 = h.escrow.create_bounty(
+        &h.sponsor,
+        &String::from_str(&h.env, "Open One"),
+        &artifact,
+        &String::from_str(&h.env, "ipfs://r1"),
+        &symbol_short!("CS_SYS"),
+        &20_0000000,
+        &5_0000000,
+        &2u32,
+        &(now + 10 * 86_400),
+    );
+    let id2 = h.escrow.create_bounty(
+        &h.sponsor,
+        &String::from_str(&h.env, "Claimed One"),
+        &artifact,
+        &String::from_str(&h.env, "ipfs://r2"),
+        &symbol_short!("CS_SYS"),
+        &20_0000000,
+        &5_0000000,
+        &2u32,
+        &(now + 10 * 86_400),
+    );
+    let id3 = h.escrow.create_bounty(
+        &h.sponsor,
+        &String::from_str(&h.env, "Open Two"),
+        &artifact,
+        &String::from_str(&h.env, "ipfs://r3"),
+        &symbol_short!("CS_SYS"),
+        &20_0000000,
+        &5_0000000,
+        &2u32,
+        &(now + 10 * 86_400),
+    );
+
+    h.escrow.claim_bounty(&h.claimant, &id2);
+
+    let open_page0 = h.escrow.get_bounties_by_status(&BountyStatus::Open, &0, &1);
+    assert_eq!(open_page0.len(), 1);
+    assert_eq!(open_page0.get(0).unwrap().id, id1);
+
+    let open_page1 = h
+        .escrow
+        .get_bounties_by_status(&BountyStatus::Open, &1, &10);
+    assert_eq!(open_page1.len(), 1);
+    assert_eq!(open_page1.get(0).unwrap().id, id3);
+
+    let claimed = h
+        .escrow
+        .get_bounties_by_status(&BountyStatus::Claimed, &0, &10);
+    assert_eq!(claimed.len(), 1);
+    assert_eq!(claimed.get(0).unwrap().id, id2);
+}

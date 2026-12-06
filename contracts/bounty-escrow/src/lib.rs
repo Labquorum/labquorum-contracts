@@ -879,6 +879,9 @@ impl BountyEscrow {
         verdict: VerdictOutcome,
         notes_hash: BytesN<32>,
     ) -> Result<(), EscrowError> {
+        if verdict == VerdictOutcome::Pending {
+            return Err(EscrowError::InvalidStatus);
+        }
         let cfg = read_config(env)?;
         let bounty = read_bounty(env, bounty_id)?;
         let now = env.ledger().timestamp();
@@ -1021,6 +1024,39 @@ impl BountyEscrow {
         for bounty_id in start..end {
             if let Some(bounty) = Self::get_bounty(env, bounty_id) {
                 out.push_back(bounty);
+            }
+        }
+        out
+    }
+
+    /// Returns up to 25 bounties matching `status`, skipping the first `offset` matches.
+    pub fn get_bounties_by_status(
+        env: &Env,
+        status: BountyStatus,
+        offset: u64,
+        limit: u32,
+    ) -> Vec<Bounty> {
+        let mut out = Vec::new(env);
+        let total = Self::bounty_count(env);
+        if total == 0 || limit == 0 {
+            return out;
+        }
+        let capped = if limit > 25 { 25usize } else { limit as usize };
+        let mut skipped = 0u64;
+        for bounty_id in 1..=total {
+            let key = DataKey::Bounty(bounty_id);
+            if let Some(bounty) = env.storage().persistent().get::<DataKey, Bounty>(&key)
+                && bounty.status == status
+            {
+                if skipped < offset {
+                    skipped = skipped.saturating_add(1);
+                    continue;
+                }
+                extend_persistent(env, &key);
+                out.push_back(bounty);
+                if (out.len() as usize) >= capped {
+                    break;
+                }
             }
         }
         out

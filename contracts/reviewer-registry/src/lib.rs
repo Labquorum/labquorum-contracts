@@ -11,7 +11,8 @@ use soroban_sdk::{Address, BytesN, Env, Symbol, contract, contractimpl, symbol_s
 
 use crate::errors::RegistryError;
 use crate::events::{
-    ParamsUpdated, RegistryInitialized, ReviewerRegistered, ReviewerStatusUpdated, StewardUpdated,
+    ParamsUpdated, RegistryInitialized, ReviewerAffiliationUpdated, ReviewerRegistered,
+    ReviewerStatusUpdated, StewardUpdated,
 };
 use crate::types::{
     DataKey, INSTANCE_BUMP_AMOUNT, INSTANCE_LIFETIME_THRESHOLD, PERSISTENT_BUMP_AMOUNT,
@@ -272,6 +273,50 @@ impl ReviewerRegistry {
         extend_instance(env);
 
         ReviewerStatusUpdated { reviewer, active }.publish(env);
+        Ok(())
+    }
+
+    /// Updates a reviewer's `affiliation_hash` when an institution rotates attestations.
+    /// Callable by the protocol admin or the active steward of the reviewer's domain.
+    pub fn update_affiliation_hash(
+        env: &Env,
+        caller: Address,
+        reviewer: Address,
+        affiliation_hash: BytesN<32>,
+    ) -> Result<(), RegistryError> {
+        let admin = read_admin(env)?;
+        let key = DataKey::Reviewer(reviewer.clone());
+        let mut profile: ReviewerProfile = env
+            .storage()
+            .persistent()
+            .get(&key)
+            .ok_or(RegistryError::ReviewerNotFound)?;
+
+        if caller == admin {
+            admin.require_auth();
+        } else {
+            let steward_key = DataKey::DomainSteward(profile.domain.clone());
+            let assigned: Address = env
+                .storage()
+                .persistent()
+                .get(&steward_key)
+                .ok_or(RegistryError::UnauthorizedSteward)?;
+            if assigned != caller {
+                return Err(RegistryError::UnauthorizedSteward);
+            }
+            caller.require_auth();
+        }
+
+        profile.affiliation_hash = affiliation_hash.clone();
+        env.storage().persistent().set(&key, &profile);
+        extend_reviewer(env, &key);
+        extend_instance(env);
+
+        ReviewerAffiliationUpdated {
+            reviewer,
+            affiliation_hash,
+        }
+        .publish(env);
         Ok(())
     }
 

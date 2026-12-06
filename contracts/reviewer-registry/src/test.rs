@@ -199,3 +199,63 @@ fn test_admin_transfer_negative_guards() {
         Err(Ok(RegistryError::NoPendingAdmin))
     );
 }
+
+#[test]
+fn test_update_affiliation_hash_by_admin_and_steward() {
+    let env = Env::default();
+    env.mock_all_auths();
+
+    let id = env.register(ReviewerRegistry, ());
+    let client = ReviewerRegistryClient::new(&env, &id);
+    let admin = Address::generate(&env);
+    let steward_cs = Address::generate(&env);
+    let steward_bio = Address::generate(&env);
+    let reviewer = Address::generate(&env);
+    let outsider = Address::generate(&env);
+
+    let aff_v1 = BytesN::from_array(&env, &[1u8; 32]);
+    let aff_v2 = BytesN::from_array(&env, &[2u8; 32]);
+    let aff_v3 = BytesN::from_array(&env, &[3u8; 32]);
+
+    client.initialize(&admin, &default_params());
+    client.set_domain_steward(&symbol_short!("CS_SYS"), &Some(steward_cs.clone()));
+    client.set_domain_steward(&symbol_short!("BIOMED"), &Some(steward_bio.clone()));
+    client.register_reviewer(&reviewer, &symbol_short!("CS_SYS"), &aff_v1);
+
+    // Wrong domain steward and outsider are rejected
+    assert_eq!(
+        client.try_update_affiliation_hash(&steward_bio, &reviewer, &aff_v2),
+        Err(Ok(RegistryError::UnauthorizedSteward))
+    );
+    assert_eq!(
+        client.try_update_affiliation_hash(&outsider, &reviewer, &aff_v2),
+        Err(Ok(RegistryError::UnauthorizedSteward))
+    );
+    assert_eq!(
+        client.try_update_affiliation_hash(&admin, &outsider, &aff_v2),
+        Err(Ok(RegistryError::ReviewerNotFound))
+    );
+
+    // Matching domain steward updates affiliation_hash and emits event
+    client.update_affiliation_hash(&steward_cs, &reviewer, &aff_v2);
+    let events = env.events().all().filter_by_contract(&id);
+    assert_eq!(events.events().len(), 1);
+    let xdr::ContractEventBody::V0(ev0) = &events.events()[0].body;
+    assert_eq!(
+        ev0.topics[0],
+        xdr::ScVal::Symbol(xdr::ScSymbol(
+            "reviewer_affiliation_updated".try_into().unwrap()
+        ))
+    );
+    assert_eq!(
+        client.get_reviewer(&reviewer).unwrap().affiliation_hash,
+        aff_v2
+    );
+
+    // Admin can also rotate affiliation_hash directly
+    client.update_affiliation_hash(&admin, &reviewer, &aff_v3);
+    assert_eq!(
+        client.get_reviewer(&reviewer).unwrap().affiliation_hash,
+        aff_v3
+    );
+}
