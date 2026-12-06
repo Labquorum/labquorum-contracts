@@ -5,12 +5,12 @@
   <img src="https://img.shields.io/badge/soroban--sdk-30.0.0-blue" alt="soroban-sdk 30.0.0" />
   <img src="https://img.shields.io/badge/rust-1.99-orange" alt="rust 1.99" />
   <img src="https://img.shields.io/badge/license-Apache--2.0-green" alt="Apache 2.0" />
-  <img src="https://img.shields.io/badge/tests-10%20passing-brightgreen" alt="10 tests passing" />
+  <img src="https://img.shields.io/badge/tests-13%20passing-brightgreen" alt="13 tests passing" />
 </p>
 
 # LabQuorum — Contracts | [Documentation](https://labquorum.github.io/labquorum-web/)
 
-> **Live on Stellar Testnet:** [BountyEscrow](https://stellar.expert/explorer/testnet/contract/CDO3F56WITCUE4OQR7FHC6JVDTCZWRMXFBY5GFLVUV3ONAAXG7DUBT34) · [ReviewerRegistry](https://stellar.expert/explorer/testnet/contract/CATCMBLXKXIOHGXTG3MPKCYT5UZGDRJFTBWQA6FWS74ZGCE7JRSJDOIB) · [ReplicationRegistry](https://stellar.expert/explorer/testnet/contract/CAWDL3YP6A5XTZMYBXZ7LUZG7URL3SSEZ57UHB2CUQLP6MRUNMN7KWX2) · [TestFaucet](https://stellar.expert/explorer/testnet/contract/CBXWVKT7XAEPVTUX23QG7Z6H75G4QBXRDDXUBJQW3SDZ7X4XW63JO2TX)
+> **Live on Stellar Testnet (v0.2.0):** [BountyEscrow](https://stellar.expert/explorer/testnet/contract/CDOM3BBCQ3PAODJLF77S4D2VUCYPWKS5LJ47ERNH7CB65KX7RHZZNNLT) · [ReviewerRegistry](https://stellar.expert/explorer/testnet/contract/CB5K73PKOA7ODCNP53PS64ME5R4VFKILT577IKTNNKSQRP344AFHWOCF) · [ReplicationRegistry](https://stellar.expert/explorer/testnet/contract/CDAP3W3VQTTBBPE5VIS3POKPBPHALF26KYJUPCCBPRNXBLQHT5GHHFDV) · [TestFaucet](https://stellar.expert/explorer/testnet/contract/CALUO3SDSOKJVAJXOIU2F4RUB74GXRU427RKNIOCZHADWE3EDJPGHEGX) · [Seeded Settlement TX](https://stellar.expert/explorer/testnet/tx/17f7d3e1bbe90748f563da5a659a2f65df8ba304e064ba295e8c77e2df598367)
 
 Soroban smart contracts for **LabQuorum**, an open-science and curriculum replication bounty protocol on Stellar.
 
@@ -22,10 +22,10 @@ University departments, research labs, and open-courseware authors lock USDC bou
 
 | Contract | Role | Testnet Contract ID | Explorer |
 |---|---|---|---|
-| `reviewer_registry` | Accredited domain reviewers & protocol params | `CATCMBLXKXIOHGXTG3MPKCYT5UZGDRJFTBWQA6FWS74ZGCE7JRSJDOIB` | [View](https://stellar.expert/explorer/testnet/contract/CATCMBLXKXIOHGXTG3MPKCYT5UZGDRJFTBWQA6FWS74ZGCE7JRSJDOIB) |
-| `replication_registry` | Immutable replication certificates indexed by SHA-256 | `CAWDL3YP6A5XTZMYBXZ7LUZG7URL3SSEZ57UHB2CUQLP6MRUNMN7KWX2` | [View](https://stellar.expert/explorer/testnet/contract/CAWDL3YP6A5XTZMYBXZ7LUZG7URL3SSEZ57UHB2CUQLP6MRUNMN7KWX2) |
-| `bounty_escrow` | USDC escrow, claim bonds, M-of-N quorum settlement | `CDO3F56WITCUE4OQR7FHC6JVDTCZWRMXFBY5GFLVUV3ONAAXG7DUBT34` | [View](https://stellar.expert/explorer/testnet/contract/CDO3F56WITCUE4OQR7FHC6JVDTCZWRMXFBY5GFLVUV3ONAAXG7DUBT34) |
-| `test_faucet` | SEP-41 test USDC with 100 USDC / 24h faucet drip | `CBXWVKT7XAEPVTUX23QG7Z6H75G4QBXRDDXUBJQW3SDZ7X4XW63JO2TX` | [View](https://stellar.expert/explorer/testnet/contract/CBXWVKT7XAEPVTUX23QG7Z6H75G4QBXRDDXUBJQW3SDZ7X4XW63JO2TX) |
+| `reviewer_registry` | Accredited domain reviewers, stewards & params | `CB5K73PKOA7ODCNP53PS64ME5R4VFKILT577IKTNNKSQRP344AFHWOCF` | [View](https://stellar.expert/explorer/testnet/contract/CB5K73PKOA7ODCNP53PS64ME5R4VFKILT577IKTNNKSQRP344AFHWOCF) |
+| `replication_registry` | Immutable replication certificates indexed by SHA-256 | `CDAP3W3VQTTBBPE5VIS3POKPBPHALF26KYJUPCCBPRNXBLQHT5GHHFDV` | [View](https://stellar.expert/explorer/testnet/contract/CDAP3W3VQTTBBPE5VIS3POKPBPHALF26KYJUPCCBPRNXBLQHT5GHHFDV) |
+| `bounty_escrow` | USDC escrow, claim bonds, M-of-N quorum settlement | `CDOM3BBCQ3PAODJLF77S4D2VUCYPWKS5LJ47ERNH7CB65KX7RHZZNNLT` | [View](https://stellar.expert/explorer/testnet/contract/CDOM3BBCQ3PAODJLF77S4D2VUCYPWKS5LJ47ERNH7CB65KX7RHZZNNLT) |
+| `test_faucet` | SEP-41 test USDC with 100 USDC / 24h faucet drip | `CALUO3SDSOKJVAJXOIU2F4RUB74GXRU427RKNIOCZHADWE3EDJPGHEGX` | [View](https://stellar.expert/explorer/testnet/contract/CALUO3SDSOKJVAJXOIU2F4RUB74GXRU427RKNIOCZHADWE3EDJPGHEGX) |
 
 ## Quick Start
 
