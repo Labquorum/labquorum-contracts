@@ -586,9 +586,22 @@ fn test_top_up_bounty_with_pool_and_batch_expire_limits() {
     let updated_reward = h
         .escrow
         .top_up_bounty_with_pool(&h.sponsor, &id, &10_0000000, &6_0000000);
+    let topup_events = h.env.events().all().filter_by_contract(&h.escrow.address);
+    assert_eq!(topup_events.events().len(), 2);
+    let xdr::ContractEventBody::V0(tv0) = &topup_events.events()[0].body;
+    assert_eq!(
+        tv0.topics[0],
+        xdr::ScVal::Symbol(xdr::ScSymbol("bounty_topped_up".try_into().unwrap()))
+    );
+    let xdr::ContractEventBody::V0(pv0) = &topup_events.events()[1].body;
+    assert_eq!(
+        pv0.topics[0],
+        xdr::ScVal::Symbol(xdr::ScSymbol("bounty_pool_topped_up".try_into().unwrap()))
+    );
     assert_eq!(updated_reward, 50_0000000);
     let b = h.escrow.get_bounty(&id).unwrap();
     assert_eq!(b.reviewer_pool, 16_0000000);
+    let sponsor_after_topup = h.token.balance(&h.sponsor);
 
     // Exceeding max 20 batch limit returns BatchTooLarge cleanly
     let mut over_batch = vec![&h.env];
@@ -600,8 +613,12 @@ fn test_top_up_bounty_with_pool_and_batch_expire_limits() {
         Err(Ok(EscrowError::BatchTooLarge))
     );
 
-    // Cancel id so batch_expire skips Cancelled + unknown IDs cleanly inside a max-20 batch
+    // Cancel id so batch_expire skips Cancelled + unknown IDs and sponsor recovers reward + pool
     h.escrow.cancel_bounty(&h.sponsor, &id);
+    assert_eq!(
+        h.token.balance(&h.sponsor),
+        sponsor_after_topup + 50_0000000 + 16_0000000
+    );
     let expired_due = h.escrow.create_bounty(
         &h.sponsor,
         &String::from_str(&h.env, "Due For Batch Expire"),
