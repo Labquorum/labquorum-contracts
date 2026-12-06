@@ -4,7 +4,7 @@
 mod test;
 
 use soroban_sdk::{
-    Address, Env, String, contract, contracterror, contractevent, contractimpl, contracttype,
+    Address, Env, String, Vec, contract, contracterror, contractevent, contractimpl, contracttype,
 };
 
 const INSTANCE_BUMP: u32 = 518_400;
@@ -25,6 +25,7 @@ pub enum TokenError {
     InsufficientAllowance = 5,
     FaucetCooldown = 6,
     Overflow = 7,
+    BatchTooLarge = 8,
 }
 
 #[contracttype]
@@ -92,6 +93,15 @@ fn write_bal(env: &Env, addr: &Address, amount: i128) {
         .extend_ttl(&key, PERSISTENT_THRESHOLD, PERSISTENT_BUMP);
 }
 
+fn mint_to_recipient(env: &Env, to: Address, amount: i128) -> Result<(), TokenError> {
+    let next = read_bal(env, &to)
+        .checked_add(amount)
+        .ok_or(TokenError::Overflow)?;
+    write_bal(env, &to, next);
+    Mint { to, amount }.publish(env);
+    Ok(())
+}
+
 #[contractimpl]
 impl TestFaucetToken {
     pub fn initialize(
@@ -123,13 +133,34 @@ impl TestFaucetToken {
         if amount < 0 {
             return Err(TokenError::InvalidAmount);
         }
-        let next = read_bal(env, &to)
-            .checked_add(amount)
-            .ok_or(TokenError::Overflow)?;
-        write_bal(env, &to, next);
+        mint_to_recipient(env, to, amount)?;
         ext_inst(env);
-        Mint { to, amount }.publish(env);
         Ok(())
+    }
+
+    /// Mints an identical workshop stipend to up to 50 cohort addresses in one transaction.
+    pub fn batch_mint(
+        env: &Env,
+        recipients: Vec<Address>,
+        amount_each: i128,
+    ) -> Result<u32, TokenError> {
+        let admin: Address = env
+            .storage()
+            .instance()
+            .get(&DataKey::Admin)
+            .ok_or(TokenError::NotInitialized)?;
+        admin.require_auth();
+        if amount_each <= 0 {
+            return Err(TokenError::InvalidAmount);
+        }
+        if recipients.len() > 50 {
+            return Err(TokenError::BatchTooLarge);
+        }
+        for recipient in recipients.iter() {
+            mint_to_recipient(env, recipient, amount_each)?;
+        }
+        ext_inst(env);
+        Ok(recipients.len())
     }
 
     pub fn faucet_drip(env: &Env, to: Address) -> Result<i128, TokenError> {

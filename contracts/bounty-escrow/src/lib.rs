@@ -13,8 +13,9 @@ use soroban_sdk::{
 
 use crate::errors::EscrowError;
 use crate::events::{
-    BountyCancelled, BountyClaimed, BountyCreated, BountyExpired, BountyFinalized, BountyToppedUp,
-    ClaimSlashed, ReplicationSubmitted, SubmissionRejected, VerdictCast,
+    BountyCancelled, BountyClaimed, BountyCreated, BountyExpired, BountyFinalized,
+    BountyPoolToppedUp, BountyToppedUp, ClaimSlashed, ReplicationSubmitted, SubmissionRejected,
+    VerdictCast,
 };
 use crate::types::{
     BPS_DENOMINATOR, Bounty, BountyStatus, DataKey, EscrowConfig, INSTANCE_BUMP_AMOUNT,
@@ -222,6 +223,69 @@ fn expire_single_bounty(env: &Env, cfg: &EscrowConfig, bounty_id: u64) -> Result
     Ok(())
 }
 
+fn apply_bounty_top_up(
+    env: &Env,
+    sponsor: Address,
+    bounty_id: u64,
+    reward_delta: i128,
+    pool_delta: i128,
+) -> Result<i128, EscrowError> {
+    let cfg = read_config(env)?;
+    let mut bounty = read_bounty(env, bounty_id)?;
+    if bounty.status != BountyStatus::Open {
+        return Err(EscrowError::InvalidStatus);
+    }
+    if bounty.sponsor != sponsor {
+        return Err(EscrowError::UnauthorizedClaimant);
+    }
+    let now = env.ledger().timestamp();
+    if now >= bounty.claim_deadline {
+        return Err(EscrowError::InvalidDeadline);
+    }
+    sponsor.require_auth();
+
+    let total_delta = reward_delta
+        .checked_add(pool_delta)
+        .ok_or(EscrowError::Overflow)?;
+    let new_reward = bounty
+        .reward_amount
+        .checked_add(reward_delta)
+        .ok_or(EscrowError::Overflow)?;
+    let new_pool = bounty
+        .reviewer_pool
+        .checked_add(pool_delta)
+        .ok_or(EscrowError::Overflow)?;
+
+    let token_client = token::Client::new(env, &cfg.token);
+    token_client.transfer(&sponsor, env.current_contract_address(), &total_delta);
+
+    bounty.reward_amount = new_reward;
+    bounty.reviewer_pool = new_pool;
+    save_bounty(env, &bounty);
+    extend_instance(env);
+
+    if reward_delta > 0 {
+        BountyToppedUp {
+            bounty_id,
+            sponsor: sponsor.clone(),
+            additional_amount: reward_delta,
+            new_reward_amount: new_reward,
+        }
+        .publish(env);
+    }
+    if pool_delta > 0 {
+        BountyPoolToppedUp {
+            bounty_id,
+            sponsor,
+            pool_added: pool_delta,
+            new_reviewer_pool: new_pool,
+        }
+        .publish(env);
+    }
+
+    Ok(new_reward)
+}
+
 #[contractimpl]
 impl BountyEscrow {
     pub fn initialize(
@@ -346,41 +410,27 @@ impl BountyEscrow {
         if additional_amount <= 0 {
             return Err(EscrowError::InvalidAmount);
         }
-        let cfg = read_config(env)?;
-        let mut bounty = read_bounty(env, bounty_id)?;
-        if bounty.status != BountyStatus::Open {
-            return Err(EscrowError::InvalidStatus);
-        }
-        if bounty.sponsor != sponsor {
-            return Err(EscrowError::UnauthorizedClaimant);
-        }
-        let now = env.ledger().timestamp();
-        if now >= bounty.claim_deadline {
-            return Err(EscrowError::InvalidDeadline);
-        }
-        sponsor.require_auth();
+        apply_bounty_top_up(env, sponsor, bounty_id, additional_amount, 0)
+    }
 
-        let new_reward = bounty
-            .reward_amount
-            .checked_add(additional_amount)
+    /// Increases `reward_amount` and/or `reviewer_pool` on an `Open` bounty before claim deadline.
+    pub fn top_up_bounty_with_pool(
+        env: &Env,
+        sponsor: Address,
+        bounty_id: u64,
+        reward_delta: i128,
+        pool_delta: i128,
+    ) -> Result<i128, EscrowError> {
+        if reward_delta < 0 || pool_delta < 0 {
+            return Err(EscrowError::InvalidAmount);
+        }
+        let total_delta = reward_delta
+            .checked_add(pool_delta)
             .ok_or(EscrowError::Overflow)?;
-
-        let token_client = token::Client::new(env, &cfg.token);
-        token_client.transfer(&sponsor, env.current_contract_address(), &additional_amount);
-
-        bounty.reward_amount = new_reward;
-        save_bounty(env, &bounty);
-        extend_instance(env);
-
-        BountyToppedUp {
-            bounty_id,
-            sponsor,
-            additional_amount,
-            new_reward_amount: new_reward,
+        if total_delta <= 0 {
+            return Err(EscrowError::InvalidAmount);
         }
-        .publish(env);
-
-        Ok(new_reward)
+        apply_bounty_top_up(env, sponsor, bounty_id, reward_delta, pool_delta)
     }
 
     pub fn cancel_bounty(env: &Env, sponsor: Address, bounty_id: u64) -> Result<(), EscrowError> {

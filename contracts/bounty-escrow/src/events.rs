@@ -30,6 +30,17 @@ pub struct BountyToppedUp {
 
 #[contractevent]
 #[derive(Clone, Debug, Eq, PartialEq)]
+pub struct BountyPoolToppedUp {
+    #[topic]
+    pub bounty_id: u64,
+    #[topic]
+    pub sponsor: Address,
+    pub pool_added: i128,
+    pub new_reviewer_pool: i128,
+}
+
+#[contractevent]
+#[derive(Clone, Debug, Eq, PartialEq)]
 pub struct BountyCancelled {
     #[topic]
     pub bounty_id: u64,

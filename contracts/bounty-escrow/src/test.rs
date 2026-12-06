@@ -553,3 +553,72 @@ fn test_zero_stroop_escrow_conservation_matrix() {
         assert_eq!(circulating, total_supply);
     }
 }
+
+#[test]
+fn test_top_up_bounty_with_pool_and_batch_expire_limits() {
+    let h = setup();
+    let artifact = BytesN::from_array(&h.env, &[31u8; 32]);
+    let now = h.env.ledger().timestamp();
+
+    let id = h.escrow.create_bounty(
+        &h.sponsor,
+        &String::from_str(&h.env, "Pool Top-Up Lab"),
+        &artifact,
+        &String::from_str(&h.env, "ipfs://rubric-pool"),
+        &symbol_short!("CS_SYS"),
+        &40_0000000,
+        &10_0000000,
+        &2u32,
+        &(now + 10 * 86_400),
+    );
+
+    assert_eq!(
+        h.escrow
+            .try_top_up_bounty_with_pool(&h.sponsor, &id, &0, &0),
+        Err(Ok(EscrowError::InvalidAmount))
+    );
+    assert_eq!(
+        h.escrow
+            .try_top_up_bounty_with_pool(&h.sponsor, &id, &-1, &5_0000000),
+        Err(Ok(EscrowError::InvalidAmount))
+    );
+
+    let updated_reward = h
+        .escrow
+        .top_up_bounty_with_pool(&h.sponsor, &id, &10_0000000, &6_0000000);
+    assert_eq!(updated_reward, 50_0000000);
+    let b = h.escrow.get_bounty(&id).unwrap();
+    assert_eq!(b.reviewer_pool, 16_0000000);
+
+    // Exceeding max 20 batch limit returns BatchTooLarge cleanly
+    let mut over_batch = vec![&h.env];
+    for idx in 1..=21u64 {
+        over_batch.push_back(idx);
+    }
+    assert_eq!(
+        h.escrow.try_batch_expire_bounties(&h.admin, &over_batch),
+        Err(Ok(EscrowError::BatchTooLarge))
+    );
+
+    // Cancel id so batch_expire skips Cancelled + unknown IDs cleanly inside a max-20 batch
+    h.escrow.cancel_bounty(&h.sponsor, &id);
+    let expired_due = h.escrow.create_bounty(
+        &h.sponsor,
+        &String::from_str(&h.env, "Due For Batch Expire"),
+        &artifact,
+        &String::from_str(&h.env, "ipfs://rubric-due"),
+        &symbol_short!("CS_SYS"),
+        &20_0000000,
+        &5_0000000,
+        &2u32,
+        &(now + 86_400),
+    );
+    h.env.ledger().set_timestamp(now + 86_400 + 1);
+    let mixed = vec![&h.env, id, expired_due, 999u64];
+    assert_eq!(h.escrow.batch_expire_bounties(&h.admin, &mixed), 1);
+    assert_eq!(
+        h.escrow.get_bounty(&expired_due).unwrap().status,
+        BountyStatus::Expired
+    );
+    assert_eq!(h.token.balance(&h.escrow.address), 0);
+}
