@@ -476,3 +476,80 @@ fn test_top_up_bounty_guards_and_event() {
         Err(Ok(EscrowError::InvalidDeadline))
     );
 }
+
+#[test]
+fn test_zero_stroop_escrow_conservation_matrix() {
+    let h = setup();
+    let total_supply = 10_000_000_000i128 + 500_0000000i128;
+
+    let cases: [(i128, i128, i128, u32, VerdictOutcome); 4] = [
+        (37_0000001, 1, 0, 1, VerdictOutcome::Reproduced),
+        (
+            51_0000003,
+            7,
+            13_0000007,
+            2,
+            VerdictOutcome::FailedToReproduce,
+        ),
+        (
+            100_0000007,
+            10_0000003,
+            5_0000001,
+            3,
+            VerdictOutcome::Reproduced,
+        ),
+        (
+            19_0000009,
+            3,
+            2_0000001,
+            2,
+            VerdictOutcome::FailedToReproduce,
+        ),
+    ];
+
+    for (idx, (reward, pool, top_up, quorum, outcome)) in cases.iter().enumerate() {
+        let artifact = BytesN::from_array(&h.env, &[(idx as u8) + 40; 32]);
+        let report = BytesN::from_array(&h.env, &[(idx as u8) + 80; 32]);
+        let notes = BytesN::from_array(&h.env, &[(idx as u8) + 120; 32]);
+        let now = h.env.ledger().timestamp();
+
+        let id = h.escrow.create_bounty(
+            &h.sponsor,
+            &String::from_str(&h.env, "Invariant Matrix Lab"),
+            &artifact,
+            &String::from_str(&h.env, "ipfs://rubric-inv"),
+            &symbol_short!("CS_SYS"),
+            reward,
+            pool,
+            quorum,
+            &(now + 10 * 86_400),
+        );
+        if *top_up > 0 {
+            h.escrow.top_up_bounty(&h.sponsor, &id, top_up);
+        }
+
+        h.escrow.claim_bounty(&h.claimant, &id);
+        h.escrow.submit_replication(
+            &h.claimant,
+            &id,
+            &report,
+            &String::from_str(&h.env, "ipfs://rep-inv"),
+        );
+
+        let reviewers = [&h.r1, &h.r2, &h.r3];
+        for r in reviewers.iter().take(*quorum as usize) {
+            h.escrow.cast_verdict(r, &id, outcome, &notes);
+        }
+
+        // After every terminal settlement, zero stroops remain in escrow and total supply is conserved
+        assert_eq!(h.token.balance(&h.escrow.address), 0);
+        let circulating = h.token.balance(&h.sponsor)
+            + h.token.balance(&h.claimant)
+            + h.token.balance(&h.r1)
+            + h.token.balance(&h.r2)
+            + h.token.balance(&h.r3)
+            + h.token.balance(&h.treasury)
+            + h.token.balance(&h.escrow.address);
+        assert_eq!(circulating, total_supply);
+    }
+}

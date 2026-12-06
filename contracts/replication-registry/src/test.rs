@@ -1,4 +1,8 @@
-use soroban_sdk::{Address, BytesN, Env, String, symbol_short, testutils::Address as _};
+use soroban_sdk::{
+    Address, BytesN, Env, String, symbol_short,
+    testutils::{Address as _, Events as _},
+    xdr,
+};
 
 use crate::errors::RepRegistryError;
 use crate::types::VerdictOutcome;
@@ -110,4 +114,50 @@ fn test_certificates_pagination() {
     assert_eq!(page2.get(1).unwrap().cert_id, 4);
 
     assert_eq!(client.get_certificates_paginated(&4u64, &5u32).len(), 0);
+}
+
+#[test]
+fn test_certificate_event_assertions() {
+    let env = Env::default();
+    env.mock_all_auths();
+
+    let id = env.register(ReplicationRegistry, ());
+    let client = ReplicationRegistryClient::new(&env, &id);
+    let admin = Address::generate(&env);
+    let escrow = Address::generate(&env);
+    let replicator = Address::generate(&env);
+
+    client.initialize(&admin);
+    client.set_escrow(&escrow);
+
+    let cert_id = client.mint_certificate(
+        &7u64,
+        &BytesN::from_array(&env, &[0xde; 32]),
+        &String::from_str(&env, "https://example.org/spec"),
+        &BytesN::from_array(&env, &[0xad; 32]),
+        &String::from_str(&env, "ipfs://bafybeicert"),
+        &symbol_short!("BIOMED"),
+        &replicator,
+        &VerdictOutcome::Reproduced,
+        &3u32,
+    );
+    assert_eq!(cert_id, 1);
+
+    let mint_events = env.events().all().filter_by_contract(&id);
+    assert_eq!(mint_events.events().len(), 1);
+    let xdr::ContractEventBody::V0(mv0) = &mint_events.events()[0].body;
+    assert_eq!(
+        mv0.topics[0],
+        xdr::ScVal::Symbol(xdr::ScSymbol("certificate_minted".try_into().unwrap()))
+    );
+
+    client.flag_disputed(&cert_id, &true);
+    let dispute_events = env.events().all().filter_by_contract(&id);
+    assert_eq!(dispute_events.events().len(), 1);
+    let xdr::ContractEventBody::V0(dv0) = &dispute_events.events()[0].body;
+    assert_eq!(
+        dv0.topics[0],
+        xdr::ScVal::Symbol(xdr::ScSymbol("certificate_disputed".try_into().unwrap()))
+    );
+    assert!(client.get_certificate(&cert_id).unwrap().disputed);
 }
