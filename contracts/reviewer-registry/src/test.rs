@@ -163,3 +163,39 @@ fn test_steward_and_params_updated_events() {
     );
     assert_eq!(client.get_params(), updated);
 }
+
+#[test]
+fn test_admin_transfer_negative_guards() {
+    let env = Env::default();
+    let id = env.register(ReviewerRegistry, ());
+    let client = ReviewerRegistryClient::new(&env, &id);
+    let admin = Address::generate(&env);
+    let new_admin = Address::generate(&env);
+
+    env.mock_all_auths();
+    client.initialize(&admin, &default_params());
+
+    // Cannot accept admin before nominate_admin has been called
+    assert_eq!(
+        client.try_accept_admin(),
+        Err(Ok(RegistryError::NoPendingAdmin))
+    );
+
+    // Unauthenticated callers cannot nominate_admin or accept_admin
+    env.set_auths(&[]);
+    assert!(client.try_nominate_admin(&new_admin).is_err());
+
+    env.mock_all_auths();
+    client.nominate_admin(&new_admin);
+    env.set_auths(&[]);
+    assert!(client.try_accept_admin().is_err());
+
+    // Valid handoff clears pending admin so repeated accept_admin fails
+    env.mock_all_auths();
+    client.accept_admin();
+    assert_eq!(client.get_admin(), new_admin);
+    assert_eq!(
+        client.try_accept_admin(),
+        Err(Ok(RegistryError::NoPendingAdmin))
+    );
+}

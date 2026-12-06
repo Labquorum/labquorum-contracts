@@ -639,3 +639,62 @@ fn test_top_up_bounty_with_pool_and_batch_expire_limits() {
     );
     assert_eq!(h.token.balance(&h.escrow.address), 0);
 }
+
+#[test]
+fn test_expire_submitted_unreviewed_bounty_and_event() {
+    let h = setup();
+    let artifact = BytesN::from_array(&h.env, &[41u8; 32]);
+    let report = BytesN::from_array(&h.env, &[42u8; 32]);
+    let notes = BytesN::from_array(&h.env, &[43u8; 32]);
+    let now = h.env.ledger().timestamp();
+
+    let id = h.escrow.create_bounty(
+        &h.sponsor,
+        &String::from_str(&h.env, "Partial Quorum Timeout Lab"),
+        &artifact,
+        &String::from_str(&h.env, "ipfs://rubric-partial"),
+        &symbol_short!("CS_SYS"),
+        &80_0000000,
+        &20_0000000,
+        &2u32,
+        &(now + 20 * 86_400),
+    );
+    h.escrow.claim_bounty(&h.claimant, &id);
+    h.escrow.submit_replication(
+        &h.claimant,
+        &id,
+        &report,
+        &String::from_str(&h.env, "ipfs://rep-partial"),
+    );
+
+    // Only 1 of 2 required reviewers votes before review_expires_at
+    h.escrow
+        .cast_verdict(&h.r1, &id, &VerdictOutcome::Reproduced, &notes);
+    assert_eq!(
+        h.escrow.try_expire_bounty(&h.admin, &id),
+        Err(Ok(EscrowError::ReviewWindowActive))
+    );
+
+    let sponsor_before = h.token.balance(&h.sponsor);
+    let claimant_before = h.token.balance(&h.claimant);
+    let review_expires = h.escrow.get_bounty(&id).unwrap().review_expires_at;
+    h.env.ledger().set_timestamp(review_expires + 1);
+
+    h.escrow.expire_bounty(&h.admin, &id);
+    let exp_events = h.env.events().all().filter_by_contract(&h.escrow.address);
+    assert_eq!(exp_events.events().len(), 1);
+    let xdr::ContractEventBody::V0(ev0) = &exp_events.events()[0].body;
+    assert_eq!(
+        ev0.topics[0],
+        xdr::ScVal::Symbol(xdr::ScSymbol("bounty_expired".try_into().unwrap()))
+    );
+
+    // Sponsor gets reward + reviewer_pool back; claimant recovers 8 USDC bond (10% of 80 USDC)
+    assert_eq!(
+        h.escrow.get_bounty(&id).unwrap().status,
+        BountyStatus::Expired
+    );
+    assert_eq!(h.token.balance(&h.sponsor), sponsor_before + 100_0000000);
+    assert_eq!(h.token.balance(&h.claimant), claimant_before + 8_0000000);
+    assert_eq!(h.token.balance(&h.escrow.address), 0);
+}
