@@ -36,4 +36,5 @@ pub enum DataKey {
     Params,
     ReviewerCount,
     Reviewer(Address),
+    DomainSteward(Symbol),
 }

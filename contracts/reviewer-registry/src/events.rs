@@ -36,3 +36,11 @@ pub struct ParamsUpdated {
     pub claim_window_secs: u64,
     pub review_window_secs: u64,
 }
+
+#[contractevent]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct StewardUpdated {
+    #[topic]
+    pub domain: Symbol,
+    pub steward: Option<Address>,
+}

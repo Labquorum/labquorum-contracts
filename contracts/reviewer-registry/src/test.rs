@@ -83,3 +83,32 @@ fn test_reject_double_init_and_invalid_params() {
         Err(Ok(RegistryError::AlreadyInitialized))
     );
 }
+
+#[test]
+fn test_domain_steward_isolation() {
+    let env = Env::default();
+    env.mock_all_auths();
+
+    let id = env.register(ReviewerRegistry, ());
+    let client = ReviewerRegistryClient::new(&env, &id);
+    let admin = Address::generate(&env);
+    let steward = Address::generate(&env);
+    let rev_ok = Address::generate(&env);
+    let rev_wrong = Address::generate(&env);
+    let aff = BytesN::from_array(&env, &[5u8; 32]);
+
+    client.initialize(&admin, &default_params());
+    client.set_domain_steward(&symbol_short!("BIOMED"), &Some(steward.clone()));
+    assert_eq!(
+        client.get_domain_steward(&symbol_short!("BIOMED")),
+        Some(steward.clone())
+    );
+
+    client.register_reviewer_by_steward(&steward, &rev_ok, &symbol_short!("BIOMED"), &aff);
+    assert!(client.is_active_reviewer(&rev_ok, &symbol_short!("BIOMED")));
+
+    assert_eq!(
+        client.try_register_reviewer_by_steward(&steward, &rev_wrong, &symbol_short!("CS_SYS"), &aff),
+        Err(Ok(RegistryError::UnauthorizedSteward))
+    );
+}

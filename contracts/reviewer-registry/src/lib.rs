@@ -11,7 +11,7 @@ use soroban_sdk::{contract, contractimpl, symbol_short, Address, BytesN, Env, Sy
 
 use crate::errors::RegistryError;
 use crate::events::{
-    ParamsUpdated, RegistryInitialized, ReviewerRegistered, ReviewerStatusUpdated,
+    ParamsUpdated, RegistryInitialized, ReviewerRegistered, ReviewerStatusUpdated, StewardUpdated,
 };
 use crate::types::{
     DataKey, ProtocolParams, ReviewerProfile, INSTANCE_BUMP_AMOUNT, INSTANCE_LIFETIME_THRESHOLD,
@@ -52,6 +52,49 @@ fn read_admin(env: &Env) -> Result<Address, RegistryError> {
         .instance()
         .get(&DataKey::Admin)
         .ok_or(RegistryError::NotInitialized)
+}
+
+fn insert_reviewer(
+    env: &Env,
+    reviewer: Address,
+    domain: Symbol,
+    affiliation_hash: BytesN<32>,
+) -> Result<(), RegistryError> {
+    let key = DataKey::Reviewer(reviewer.clone());
+    if env.storage().persistent().has(&key) {
+        return Err(RegistryError::ReviewerAlreadyExists);
+    }
+
+    let profile = ReviewerProfile {
+        reviewer: reviewer.clone(),
+        domain: domain.clone(),
+        affiliation_hash: affiliation_hash.clone(),
+        active: true,
+        verdicts_submitted: 0,
+        quorum_agreements: 0,
+        registered_at: env.ledger().timestamp(),
+    };
+    env.storage().persistent().set(&key, &profile);
+    extend_reviewer(env, &key);
+
+    let count: u64 = env
+        .storage()
+        .instance()
+        .get(&DataKey::ReviewerCount)
+        .unwrap_or(0);
+    let next_count = count.checked_add(1).ok_or(RegistryError::Overflow)?;
+    env.storage()
+        .instance()
+        .set(&DataKey::ReviewerCount, &next_count);
+    extend_instance(env);
+
+    ReviewerRegistered {
+        reviewer,
+        domain,
+        affiliation_hash,
+    }
+    .publish(env);
+    Ok(())
 }
 
 #[contractimpl]
@@ -134,6 +177,28 @@ impl ReviewerRegistry {
         Ok(())
     }
 
+    pub fn set_domain_steward(
+        env: &Env,
+        domain: Symbol,
+        steward: Option<Address>,
+    ) -> Result<(), RegistryError> {
+        let admin = read_admin(env)?;
+        admin.require_auth();
+        let key = DataKey::DomainSteward(domain.clone());
+        match steward.as_ref() {
+            Some(addr) => {
+                env.storage().persistent().set(&key, addr);
+                extend_reviewer(env, &key);
+            }
+            None => {
+                env.storage().persistent().remove(&key);
+            }
+        }
+        extend_instance(env);
+        StewardUpdated { domain, steward }.publish(env);
+        Ok(())
+    }
+
     pub fn register_reviewer(
         env: &Env,
         reviewer: Address,
@@ -142,42 +207,36 @@ impl ReviewerRegistry {
     ) -> Result<(), RegistryError> {
         let admin = read_admin(env)?;
         admin.require_auth();
+        insert_reviewer(env, reviewer, domain, affiliation_hash)
+    }
 
-        let key = DataKey::Reviewer(reviewer.clone());
-        if env.storage().persistent().has(&key) {
-            return Err(RegistryError::ReviewerAlreadyExists);
-        }
-
-        let profile = ReviewerProfile {
-            reviewer: reviewer.clone(),
-            domain: domain.clone(),
-            affiliation_hash: affiliation_hash.clone(),
-            active: true,
-            verdicts_submitted: 0,
-            quorum_agreements: 0,
-            registered_at: env.ledger().timestamp(),
-        };
-        env.storage().persistent().set(&key, &profile);
-        extend_reviewer(env, &key);
-
-        let count: u64 = env
+    pub fn register_reviewer_by_steward(
+        env: &Env,
+        steward: Address,
+        reviewer: Address,
+        domain: Symbol,
+        affiliation_hash: BytesN<32>,
+    ) -> Result<(), RegistryError> {
+        let key = DataKey::DomainSteward(domain.clone());
+        let assigned: Address = env
             .storage()
-            .instance()
-            .get(&DataKey::ReviewerCount)
-            .unwrap_or(0);
-        let next_count = count.checked_add(1).ok_or(RegistryError::Overflow)?;
-        env.storage()
-            .instance()
-            .set(&DataKey::ReviewerCount, &next_count);
-        extend_instance(env);
-
-        ReviewerRegistered {
-            reviewer,
-            domain,
-            affiliation_hash,
+            .persistent()
+            .get(&key)
+            .ok_or(RegistryError::UnauthorizedSteward)?;
+        if assigned != steward {
+            return Err(RegistryError::UnauthorizedSteward);
         }
-        .publish(env);
-        Ok(())
+        steward.require_auth();
+        insert_reviewer(env, reviewer, domain, affiliation_hash)
+    }
+
+    pub fn get_domain_steward(env: &Env, domain: Symbol) -> Option<Address> {
+        let key = DataKey::DomainSteward(domain);
+        let addr = env.storage().persistent().get(&key);
+        if addr.is_some() {
+            extend_reviewer(env, &key);
+        }
+        addr
     }
 
     pub fn set_reviewer_status(

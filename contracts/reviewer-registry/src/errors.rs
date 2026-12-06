@@ -11,4 +11,5 @@ pub enum RegistryError {
     ReviewerNotFound = 5,
     NoPendingAdmin = 6,
     Overflow = 7,
+    UnauthorizedSteward = 8,
 }
