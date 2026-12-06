@@ -1,0 +1,191 @@
+#![no_std]
+
+pub mod errors;
+pub mod events;
+pub mod types;
+
+#[cfg(test)]
+mod test;
+
+use soroban_sdk::{contract, contractimpl, Address, BytesN, Env, String, Symbol, Vec};
+
+use crate::errors::RepRegistryError;
+use crate::events::{CertificateDisputed, CertificateMinted};
+use crate::types::{
+    DataKey, ReplicationCertificate, VerdictOutcome, INSTANCE_BUMP_AMOUNT,
+    INSTANCE_LIFETIME_THRESHOLD, PERSISTENT_BUMP_AMOUNT, PERSISTENT_LIFETIME_THRESHOLD,
+};
+
+#[contract]
+pub struct ReplicationRegistry;
+
+fn extend_instance(env: &Env) {
+    env.storage()
+        .instance()
+        .extend_ttl(INSTANCE_LIFETIME_THRESHOLD, INSTANCE_BUMP_AMOUNT);
+}
+
+fn extend_persistent(env: &Env, key: &DataKey) {
+    env.storage().persistent().extend_ttl(
+        key,
+        PERSISTENT_LIFETIME_THRESHOLD,
+        PERSISTENT_BUMP_AMOUNT,
+    );
+}
+
+fn read_admin(env: &Env) -> Result<Address, RepRegistryError> {
+    env.storage()
+        .instance()
+        .get(&DataKey::Admin)
+        .ok_or(RepRegistryError::NotInitialized)
+}
+
+#[contractimpl]
+impl ReplicationRegistry {
+    pub fn initialize(env: &Env, admin: Address) -> Result<(), RepRegistryError> {
+        if env.storage().instance().has(&DataKey::Admin) {
+            return Err(RepRegistryError::AlreadyInitialized);
+        }
+        admin.require_auth();
+        env.storage().instance().set(&DataKey::Admin, &admin);
+        env.storage().instance().set(&DataKey::CertCount, &0u64);
+        extend_instance(env);
+        Ok(())
+    }
+
+    pub fn set_escrow(env: &Env, escrow: Address) -> Result<(), RepRegistryError> {
+        let admin = read_admin(env)?;
+        admin.require_auth();
+        env.storage()
+            .instance()
+            .set(&DataKey::EscrowContract, &escrow);
+        extend_instance(env);
+        Ok(())
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn mint_certificate(
+        env: &Env,
+        bounty_id: u64,
+        artifact_hash: BytesN<32>,
+        target_uri: String,
+        report_hash: BytesN<32>,
+        report_uri: String,
+        domain: Symbol,
+        replicator: Address,
+        outcome: VerdictOutcome,
+        quorum_votes: u32,
+    ) -> Result<u64, RepRegistryError> {
+        let escrow: Address = env
+            .storage()
+            .instance()
+            .get(&DataKey::EscrowContract)
+            .ok_or(RepRegistryError::NotInitialized)?;
+        escrow.require_auth();
+
+        let current: u64 = env
+            .storage()
+            .instance()
+            .get(&DataKey::CertCount)
+            .unwrap_or(0);
+        let cert_id = current.checked_add(1).ok_or(RepRegistryError::Overflow)?;
+        env.storage().instance().set(&DataKey::CertCount, &cert_id);
+
+        let cert = ReplicationCertificate {
+            cert_id,
+            bounty_id,
+            artifact_hash: artifact_hash.clone(),
+            target_uri,
+            report_hash,
+            report_uri,
+            domain: domain.clone(),
+            replicator: replicator.clone(),
+            outcome,
+            quorum_votes,
+            issued_at: env.ledger().timestamp(),
+            disputed: false,
+        };
+
+        let cert_key = DataKey::Cert(cert_id);
+        env.storage().persistent().set(&cert_key, &cert);
+        extend_persistent(env, &cert_key);
+
+        let art_key = DataKey::ArtifactCerts(artifact_hash.clone());
+        let mut list: Vec<u64> = env
+            .storage()
+            .persistent()
+            .get(&art_key)
+            .unwrap_or_else(|| Vec::new(env));
+        list.push_back(cert_id);
+        env.storage().persistent().set(&art_key, &list);
+        extend_persistent(env, &art_key);
+        extend_instance(env);
+
+        CertificateMinted {
+            cert_id,
+            bounty_id,
+            artifact_hash,
+            replicator,
+            domain,
+            outcome,
+            quorum_votes,
+        }
+        .publish(env);
+
+        Ok(cert_id)
+    }
+
+    pub fn flag_disputed(
+        env: &Env,
+        cert_id: u64,
+        disputed: bool,
+    ) -> Result<(), RepRegistryError> {
+        let admin = read_admin(env)?;
+        admin.require_auth();
+
+        let key = DataKey::Cert(cert_id);
+        let mut cert: ReplicationCertificate = env
+            .storage()
+            .persistent()
+            .get(&key)
+            .ok_or(RepRegistryError::CertNotFound)?;
+        cert.disputed = disputed;
+        env.storage().persistent().set(&key, &cert);
+        extend_persistent(env, &key);
+        extend_instance(env);
+
+        CertificateDisputed { cert_id, disputed }.publish(env);
+        Ok(())
+    }
+
+    pub fn get_certificate(env: &Env, cert_id: u64) -> Option<ReplicationCertificate> {
+        let key = DataKey::Cert(cert_id);
+        let cert = env.storage().persistent().get(&key);
+        if cert.is_some() {
+            extend_persistent(env, &key);
+        }
+        cert
+    }
+
+    pub fn get_certs_by_artifact(env: &Env, artifact_hash: BytesN<32>) -> Vec<u64> {
+        let key = DataKey::ArtifactCerts(artifact_hash);
+        let list: Option<Vec<u64>> = env.storage().persistent().get(&key);
+        if let Some(v) = list {
+            extend_persistent(env, &key);
+            v
+        } else {
+            Vec::new(env)
+        }
+    }
+
+    pub fn cert_count(env: &Env) -> u64 {
+        env.storage()
+            .instance()
+            .get(&DataKey::CertCount)
+            .unwrap_or(0)
+    }
+
+    pub fn get_admin(env: &Env) -> Result<Address, RepRegistryError> {
+        read_admin(env)
+    }
+}
