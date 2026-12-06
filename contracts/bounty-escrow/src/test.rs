@@ -393,3 +393,83 @@ fn test_odd_three_way_split_and_batch_expire_pagination() {
     assert_eq!(page.get(0).unwrap().id, b2);
     assert_eq!(page.get(1).unwrap().id, b3);
 }
+
+
+
+#[test]
+fn test_fuzz_odd_splits_and_remainders() {
+    let splits: [u32; 3] = [3, 5, 7];
+    let pools: [i128; 3] = [10_000_000, 21_000_001, 7_777_777];
+
+    for &quorum in &splits {
+        for &pool in &pools {
+            let h = setup();
+            let artifact = BytesN::from_array(&h.env, &[1u8; 32]);
+            let report = BytesN::from_array(&h.env, &[2u8; 32]);
+            let notes = BytesN::from_array(&h.env, &[3u8; 32]);
+
+            let mut reviewers = soroban_sdk::Vec::new(&h.env);
+            let base_revs = soroban_sdk::vec![&h.env, h.r1.clone(), h.r2.clone(), h.r3.clone()];
+            for i in 0..quorum {
+                let r = if i < base_revs.len() {
+                    base_revs.get(i).unwrap()
+                } else {
+                    let new_r = Address::generate(&h.env);
+                    h.rev_reg.register_reviewer(
+                        &new_r,
+                        &symbol_short!("CS_SYS"),
+                        &BytesN::from_array(&h.env, &[0u8; 32])
+                    );
+                    h.rev_reg.set_reviewer_status(&new_r, &true);
+                    new_r
+                };
+                reviewers.push_back(r);
+            }
+
+            let reward = 100_0000000i128;
+            let total_deposit = reward + pool;
+
+            let bounty_id = h.escrow.create_bounty(
+                &h.sponsor,
+                &String::from_str(&h.env, "Fuzz"),
+                &artifact,
+                &String::from_str(&h.env, "ipfs://fuzz"),
+                &symbol_short!("CS_SYS"),
+                &reward,
+                &pool,
+                &quorum,
+                &(h.env.ledger().timestamp() + 30 * 86_400),
+            );
+
+            assert_eq!(h.token.balance(&h.escrow.address), total_deposit);
+
+            h.escrow.claim_bounty(&h.claimant, &bounty_id);
+            let bond = reward / 10;
+            assert_eq!(h.token.balance(&h.escrow.address), total_deposit + bond);
+
+            h.escrow.submit_replication(
+                &h.claimant,
+                &bounty_id,
+                &report,
+                &String::from_str(&h.env, "ipfs://fuzzreport"),
+            );
+
+            let initial_treasury = h.token.balance(&h.treasury);
+
+            for i in 0..quorum {
+                let r = reviewers.get(i).unwrap();
+                h.escrow.cast_verdict(
+                    &r,
+                    &bounty_id,
+                    &VerdictOutcome::Reproduced,
+                    &notes,
+                );
+            }
+
+            let remainder = pool % (quorum as i128);
+
+            assert_eq!(h.token.balance(&h.treasury), initial_treasury + remainder);
+            assert_eq!(h.token.balance(&h.escrow.address), 0);
+        }
+    }
+}
