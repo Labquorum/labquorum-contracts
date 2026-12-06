@@ -1,0 +1,18 @@
+[package]
+name = "bounty-escrow"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+doctest = false
+
+[dependencies]
+soroban-sdk = { workspace = true }
+reviewer-registry = { path = "../reviewer-registry" }
+replication-registry = { path = "../replication-registry" }
+
+[dev-dependencies]
+soroban-sdk = { workspace = true, features = ["testutils"] }
+test-faucet = { path = "../test-faucet" }
