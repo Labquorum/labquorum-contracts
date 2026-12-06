@@ -506,3 +506,33 @@ fn test_top_up_bounty() {
     let bond = 150_0000000 / 10;
     assert_eq!(h.token.balance(&h.escrow.address), 170_0000000 + bond);
 }
+
+#[test]
+fn test_top_up_bounty_and_cancel() {
+    let h = setup();
+    let artifact = BytesN::from_array(&h.env, &[1u8; 32]);
+
+    let bounty_id = h.escrow.create_bounty(
+        &h.sponsor,
+        &String::from_str(&h.env, "Top Up Test"),
+        &artifact,
+        &String::from_str(&h.env, "ipfs://rubric"),
+        &symbol_short!("CS_SYS"),
+        &100_0000000,
+        &20_0000000,
+        &2u32,
+        &(1_000_000 + 30 * 86_400),
+    );
+
+    let co_sponsor = Address::generate(&h.env);
+    h.token.mint(&co_sponsor, &50_0000000);
+
+    h.escrow.top_up_bounty(&co_sponsor, &bounty_id, &50_0000000);
+
+    let sponsor_bal_before = h.token.balance(&h.sponsor);
+    h.escrow.cancel_bounty(&h.sponsor, &bounty_id);
+    let sponsor_bal_after = h.token.balance(&h.sponsor);
+    
+    // Original reward (100) + Top-up (50) + Pool (20) = 170
+    assert_eq!(sponsor_bal_after - sponsor_bal_before, 170_0000000);
+}

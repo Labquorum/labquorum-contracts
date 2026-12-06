@@ -366,7 +366,7 @@ impl BountyEscrow {
         env.storage().persistent().set(&key, &bounty);
         extend_persistent(env, &key);
 
-        events::BountyToppedUp {
+        events::BountyPoolToppedUp {
             bounty_id,
             sponsor,
             additional_reward,

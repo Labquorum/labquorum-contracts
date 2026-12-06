@@ -102,7 +102,7 @@ pub struct BountyExpired {
 
 #[contractevent]
 #[derive(Clone, Debug, Eq, PartialEq)]
-pub struct BountyToppedUp {
+pub struct BountyPoolToppedUp {
     #[topic]
     pub bounty_id: u64,
     #[topic]
