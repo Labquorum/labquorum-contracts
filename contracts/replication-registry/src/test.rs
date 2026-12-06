@@ -70,3 +70,44 @@ fn test_mint_requires_escrow_init() {
     );
     assert_eq!(res, Err(Ok(RepRegistryError::NotInitialized)));
 }
+
+#[test]
+fn test_certificates_pagination() {
+    let env = Env::default();
+    env.mock_all_auths();
+
+    let id = env.register(ReplicationRegistry, ());
+    let client = ReplicationRegistryClient::new(&env, &id);
+    let admin = Address::generate(&env);
+    let escrow = Address::generate(&env);
+    let replicator = Address::generate(&env);
+
+    client.initialize(&admin);
+    client.set_escrow(&escrow);
+
+    for i in 1..=4u64 {
+        client.mint_certificate(
+            &i,
+            &BytesN::from_array(&env, &[i as u8; 32]),
+            &String::from_str(&env, "uri"),
+            &BytesN::from_array(&env, &[(i + 10) as u8; 32]),
+            &String::from_str(&env, "rep"),
+            &symbol_short!("STEM"),
+            &replicator,
+            &VerdictOutcome::Reproduced,
+            &2u32,
+        );
+    }
+
+    let page1 = client.get_certificates_paginated(&0u64, &2u32);
+    assert_eq!(page1.len(), 2);
+    assert_eq!(page1.get(0).unwrap().cert_id, 1);
+    assert_eq!(page1.get(1).unwrap().cert_id, 2);
+
+    let page2 = client.get_certificates_paginated(&2u64, &10u32);
+    assert_eq!(page2.len(), 2);
+    assert_eq!(page2.get(0).unwrap().cert_id, 3);
+    assert_eq!(page2.get(1).unwrap().cert_id, 4);
+
+    assert_eq!(client.get_certificates_paginated(&4u64, &5u32).len(), 0);
+}

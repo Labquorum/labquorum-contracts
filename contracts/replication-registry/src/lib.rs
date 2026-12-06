@@ -167,6 +167,27 @@ impl ReplicationRegistry {
         cert
     }
 
+    pub fn get_certificates_paginated(
+        env: &Env,
+        offset: u64,
+        limit: u32,
+    ) -> Vec<ReplicationCertificate> {
+        let mut out = Vec::new(env);
+        let total = Self::cert_count(env);
+        if offset >= total || limit == 0 {
+            return out;
+        }
+        let capped = if limit > 25 { 25u64 } else { u64::from(limit) };
+        let start = offset.saturating_add(1);
+        let end = start.saturating_add(capped).min(total.saturating_add(1));
+        for cert_id in start..end {
+            if let Some(cert) = Self::get_certificate(env, cert_id) {
+                out.push_back(cert);
+            }
+        }
+        out
+    }
+
     pub fn get_certs_by_artifact(env: &Env, artifact_hash: BytesN<32>) -> Vec<u64> {
         let key = DataKey::ArtifactCerts(artifact_hash);
         let list: Option<Vec<u64>> = env.storage().persistent().get(&key);
