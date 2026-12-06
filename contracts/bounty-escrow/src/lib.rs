@@ -164,6 +164,61 @@ fn clear_votes(env: &Env, bounty_id: u64, voters: &Vec<Address>) {
         .remove(&DataKey::BountyVoters(bounty_id));
 }
 
+fn expire_single_bounty(
+    env: &Env,
+    cfg: &EscrowConfig,
+    bounty_id: u64,
+) -> Result<(), EscrowError> {
+    let mut bounty = read_bounty(env, bounty_id)?;
+    let now = env.ledger().timestamp();
+    let token_client = token::Client::new(env, &cfg.token);
+    let escrow_addr = env.current_contract_address();
+
+    let (sponsor_refund, bond_refund) = match bounty.status {
+        BountyStatus::Open => {
+            if now < bounty.claim_deadline {
+                return Err(EscrowError::DeadlineNotReached);
+            }
+            let refund = bounty
+                .reward_amount
+                .checked_add(bounty.reviewer_pool)
+                .ok_or(EscrowError::Overflow)?;
+            (refund, 0i128)
+        }
+        BountyStatus::Submitted => {
+            if now <= bounty.review_expires_at {
+                return Err(EscrowError::ReviewWindowActive);
+            }
+            let refund = bounty
+                .reward_amount
+                .checked_add(bounty.reviewer_pool)
+                .ok_or(EscrowError::Overflow)?;
+            let bond = bounty.claim_bond_held;
+            bounty.claim_bond_held = 0;
+            if bond > 0 {
+                if let Some(claimant) = bounty.claimant.as_ref() {
+                    token_client.transfer(&escrow_addr, claimant, &bond);
+                }
+            }
+            (refund, bond)
+        }
+        _ => return Err(EscrowError::InvalidStatus),
+    };
+
+    bounty.status = BountyStatus::Expired;
+    save_bounty(env, &bounty);
+    token_client.transfer(&escrow_addr, &bounty.sponsor, &sponsor_refund);
+
+    BountyExpired {
+        bounty_id,
+        sponsor_refund,
+        claimant_bond_refund: bond_refund,
+    }
+    .publish(env);
+
+    Ok(())
+}
+
 #[contractimpl]
 impl BountyEscrow {
     pub fn initialize(
@@ -662,55 +717,31 @@ impl BountyEscrow {
     pub fn expire_bounty(env: &Env, caller: Address, bounty_id: u64) -> Result<(), EscrowError> {
         caller.require_auth();
         let cfg = read_config(env)?;
-        let mut bounty = read_bounty(env, bounty_id)?;
-        let now = env.ledger().timestamp();
-        let token_client = token::Client::new(env, &cfg.token);
-        let escrow_addr = env.current_contract_address();
-
-        let (sponsor_refund, bond_refund) = match bounty.status {
-            BountyStatus::Open => {
-                if now < bounty.claim_deadline {
-                    return Err(EscrowError::DeadlineNotReached);
-                }
-                let refund = bounty
-                    .reward_amount
-                    .checked_add(bounty.reviewer_pool)
-                    .ok_or(EscrowError::Overflow)?;
-                (refund, 0i128)
-            }
-            BountyStatus::Submitted => {
-                if now <= bounty.review_expires_at {
-                    return Err(EscrowError::ReviewWindowActive);
-                }
-                let refund = bounty
-                    .reward_amount
-                    .checked_add(bounty.reviewer_pool)
-                    .ok_or(EscrowError::Overflow)?;
-                let bond = bounty.claim_bond_held;
-                bounty.claim_bond_held = 0;
-                if bond > 0 {
-                    if let Some(claimant) = bounty.claimant.as_ref() {
-                        token_client.transfer(&escrow_addr, claimant, &bond);
-                    }
-                }
-                (refund, bond)
-            }
-            _ => return Err(EscrowError::InvalidStatus),
-        };
-
-        bounty.status = BountyStatus::Expired;
-        save_bounty(env, &bounty);
-        token_client.transfer(&escrow_addr, &bounty.sponsor, &sponsor_refund);
+        expire_single_bounty(env, &cfg, bounty_id)?;
         extend_instance(env);
-
-        BountyExpired {
-            bounty_id,
-            sponsor_refund,
-            claimant_bond_refund: bond_refund,
-        }
-        .publish(env);
-
         Ok(())
+    }
+
+    pub fn batch_expire_bounties(
+        env: &Env,
+        caller: Address,
+        bounty_ids: Vec<u64>,
+    ) -> Result<u32, EscrowError> {
+        caller.require_auth();
+        if bounty_ids.len() > 20 {
+            return Err(EscrowError::BatchTooLarge);
+        }
+        let cfg = read_config(env)?;
+        let mut expired_count = 0u32;
+        for bounty_id in bounty_ids.iter() {
+            if expire_single_bounty(env, &cfg, bounty_id).is_ok() {
+                expired_count = expired_count
+                    .checked_add(1)
+                    .ok_or(EscrowError::Overflow)?;
+            }
+        }
+        extend_instance(env);
+        Ok(expired_count)
     }
 
     pub fn get_bounty(env: &Env, bounty_id: u64) -> Option<Bounty> {
@@ -720,6 +751,23 @@ impl BountyEscrow {
             extend_persistent(env, &key);
         }
         bounty
+    }
+
+    pub fn get_bounties_paginated(env: &Env, offset: u64, limit: u32) -> Vec<Bounty> {
+        let mut out = Vec::new(env);
+        let total = Self::bounty_count(env);
+        if offset >= total || limit == 0 {
+            return out;
+        }
+        let capped = if limit > 25 { 25u64 } else { u64::from(limit) };
+        let start = offset.saturating_add(1);
+        let end = start.saturating_add(capped).min(total.saturating_add(1));
+        for bounty_id in start..end {
+            if let Some(bounty) = Self::get_bounty(env, bounty_id) {
+                out.push_back(bounty);
+            }
+        }
+        out
     }
 
     pub fn get_votes(env: &Env, bounty_id: u64) -> Vec<VoteRecord> {

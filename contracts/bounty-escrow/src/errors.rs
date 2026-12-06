@@ -22,4 +22,5 @@ pub enum EscrowError {
     ReviewWindowActive = 16,
     DeadlineNotReached = 17,
     Overflow = 18,
+    BatchTooLarge = 19,
 }

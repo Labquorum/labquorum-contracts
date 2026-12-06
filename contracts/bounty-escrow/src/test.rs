@@ -1,7 +1,7 @@
 use soroban_sdk::{
     symbol_short,
     testutils::{Address as _, Ledger as _},
-    Address, BytesN, Env, String,
+    vec, Address, BytesN, Env, String,
 };
 
 use replication_registry::{ReplicationRegistry, ReplicationRegistryClient};
@@ -299,4 +299,84 @@ fn test_guards_conflict_double_vote_cancel_expire() {
     h.escrow.expire_bounty(&h.admin, &b2);
     assert_eq!(h.escrow.get_bounty(&b2).unwrap().status, BountyStatus::Expired);
     assert_eq!(h.token.balance(&h.escrow.address), 0);
+}
+
+#[test]
+fn test_odd_three_way_split_and_batch_expire_pagination() {
+    let h = setup();
+    let artifact = BytesN::from_array(&h.env, &[12u8; 32]);
+    let report = BytesN::from_array(&h.env, &[13u8; 32]);
+    let notes = BytesN::from_array(&h.env, &[14u8; 32]);
+
+    // 3-way split on 10_0000001 stroops: each reviewer gets 3_3333333, treasury gets 2 stroops
+    let b1 = h.escrow.create_bounty(
+        &h.sponsor,
+        &String::from_str(&h.env, "3-Way Split Lab"),
+        &artifact,
+        &String::from_str(&h.env, "ipfs://rubric-3"),
+        &symbol_short!("CS_SYS"),
+        &50_0000000,
+        &10_0000001,
+        &3u32,
+        &(1_000_000 + 10 * 86_400),
+    );
+    h.escrow.claim_bounty(&h.claimant, &b1);
+    h.escrow.submit_replication(
+        &h.claimant,
+        &b1,
+        &report,
+        &String::from_str(&h.env, "ipfs://rep-3"),
+    );
+    h.escrow
+        .cast_verdict(&h.r1, &b1, &VerdictOutcome::FailedToReproduce, &notes);
+    h.escrow
+        .cast_verdict(&h.r2, &b1, &VerdictOutcome::FailedToReproduce, &notes);
+    h.escrow
+        .cast_verdict(&h.r3, &b1, &VerdictOutcome::FailedToReproduce, &notes);
+
+    assert_eq!(
+        h.escrow.get_bounty(&b1).unwrap().final_outcome,
+        VerdictOutcome::FailedToReproduce
+    );
+    assert_eq!(h.token.balance(&h.r1), 3_3333333);
+    assert_eq!(h.token.balance(&h.r2), 3_3333333);
+    assert_eq!(h.token.balance(&h.r3), 3_3333333);
+    assert_eq!(h.token.balance(&h.treasury), 2);
+
+    // Create 2 more bounties with different deadlines for batch_expire + pagination
+    let b2 = h.escrow.create_bounty(
+        &h.sponsor,
+        &String::from_str(&h.env, "Short Deadline Lab"),
+        &artifact,
+        &String::from_str(&h.env, "ipfs://r-short"),
+        &symbol_short!("STEM"),
+        &25_0000000,
+        &5_0000000,
+        &2u32,
+        &(1_000_000 + 2 * 86_400),
+    );
+    let b3 = h.escrow.create_bounty(
+        &h.sponsor,
+        &String::from_str(&h.env, "Long Deadline Lab"),
+        &artifact,
+        &String::from_str(&h.env, "ipfs://r-long"),
+        &symbol_short!("STEM"),
+        &25_0000000,
+        &5_0000000,
+        &2u32,
+        &(1_000_000 + 20 * 86_400),
+    );
+
+    h.env.ledger().set_timestamp(1_000_000 + 3 * 86_400);
+    let expired = h
+        .escrow
+        .batch_expire_bounties(&h.admin, &vec![&h.env, b1, b2, b3]);
+    assert_eq!(expired, 1);
+    assert_eq!(h.escrow.get_bounty(&b2).unwrap().status, BountyStatus::Expired);
+    assert_eq!(h.escrow.get_bounty(&b3).unwrap().status, BountyStatus::Open);
+
+    let page = h.escrow.get_bounties_paginated(&1u64, &2u32);
+    assert_eq!(page.len(), 2);
+    assert_eq!(page.get(0).unwrap().id, b2);
+    assert_eq!(page.get(1).unwrap().id, b3);
 }
