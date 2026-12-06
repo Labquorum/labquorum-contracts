@@ -23,4 +23,7 @@ pub enum EscrowError {
     DeadlineNotReached = 17,
     Overflow = 18,
     BatchTooLarge = 19,
+    AlreadyCommitted = 20,
+    CommitmentMissing = 21,
+    InvalidCommitment = 22,
 }

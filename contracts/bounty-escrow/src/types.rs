@@ -91,4 +91,6 @@ pub enum DataKey {
     Bounty(u64),
     BountyVoters(u64),
     Vote(u64, Address),
+    BountyCommitters(u64),
+    VerdictCommit(u64, Address),
 }

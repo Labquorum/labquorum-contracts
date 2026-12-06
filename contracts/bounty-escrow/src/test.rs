@@ -1,5 +1,5 @@
 use soroban_sdk::{
-    Address, BytesN, Env, String, symbol_short,
+    Address, Bytes, BytesN, Env, String, symbol_short,
     testutils::{Address as _, Events as _, Ledger as _},
     vec, xdr,
 };
@@ -696,5 +696,104 @@ fn test_expire_submitted_unreviewed_bounty_and_event() {
     );
     assert_eq!(h.token.balance(&h.sponsor), sponsor_before + 100_0000000);
     assert_eq!(h.token.balance(&h.claimant), claimant_before + 8_0000000);
+    assert_eq!(h.token.balance(&h.escrow.address), 0);
+}
+
+fn test_commit_digest(env: &Env, tag: u8, notes: &BytesN<32>, salt: &BytesN<32>) -> BytesN<32> {
+    let mut preimage = Bytes::new(env);
+    preimage.push_back(tag);
+    preimage.append(&Bytes::from_array(env, &notes.to_array()));
+    preimage.append(&Bytes::from_array(env, &salt.to_array()));
+    env.crypto().sha256(&preimage).to_bytes()
+}
+
+#[test]
+fn test_commit_reveal_verdicts_and_tamper_rejection() {
+    let h = setup();
+    let artifact = BytesN::from_array(&h.env, &[51u8; 32]);
+    let report = BytesN::from_array(&h.env, &[52u8; 32]);
+    let notes1 = BytesN::from_array(&h.env, &[53u8; 32]);
+    let notes2 = BytesN::from_array(&h.env, &[54u8; 32]);
+    let salt1 = BytesN::from_array(&h.env, &[61u8; 32]);
+    let salt2 = BytesN::from_array(&h.env, &[62u8; 32]);
+    let now = h.env.ledger().timestamp();
+
+    let id = h.escrow.create_bounty(
+        &h.sponsor,
+        &String::from_str(&h.env, "Commit-Reveal Quorum Lab"),
+        &artifact,
+        &String::from_str(&h.env, "ipfs://rubric-cr"),
+        &symbol_short!("CS_SYS"),
+        &100_0000000,
+        &20_0000000,
+        &2u32,
+        &(now + 15 * 86_400),
+    );
+    h.escrow.claim_bounty(&h.claimant, &id);
+    h.escrow.submit_replication(
+        &h.claimant,
+        &id,
+        &report,
+        &String::from_str(&h.env, "ipfs://rep-cr"),
+    );
+
+    // Reveal without prior commit fails cleanly
+    assert_eq!(
+        h.escrow
+            .try_reveal_verdict(&h.r1, &id, &VerdictOutcome::Reproduced, &notes1, &salt1),
+        Err(Ok(EscrowError::CommitmentMissing))
+    );
+
+    let c1 = test_commit_digest(&h.env, 1, &notes1, &salt1);
+    let c2 = test_commit_digest(&h.env, 1, &notes2, &salt2);
+    h.escrow.commit_verdict(&h.r1, &id, &c1);
+    let commit_events = h.env.events().all().filter_by_contract(&h.escrow.address);
+    assert_eq!(commit_events.events().len(), 1);
+    let xdr::ContractEventBody::V0(cv0) = &commit_events.events()[0].body;
+    assert_eq!(
+        cv0.topics[0],
+        xdr::ScVal::Symbol(xdr::ScSymbol("verdict_committed".try_into().unwrap()))
+    );
+    assert_eq!(
+        h.escrow.get_verdict_commitment(&id, &h.r1),
+        Some(c1.clone())
+    );
+    assert_eq!(
+        h.escrow.try_commit_verdict(&h.r1, &id, &c1),
+        Err(Ok(EscrowError::AlreadyCommitted))
+    );
+
+    h.escrow.commit_verdict(&h.r2, &id, &c2);
+
+    // Tampered verdict outcome or salt must fail with InvalidCommitment
+    assert_eq!(
+        h.escrow.try_reveal_verdict(
+            &h.r1,
+            &id,
+            &VerdictOutcome::FailedToReproduce,
+            &notes1,
+            &salt1
+        ),
+        Err(Ok(EscrowError::InvalidCommitment))
+    );
+    assert_eq!(
+        h.escrow
+            .try_reveal_verdict(&h.r1, &id, &VerdictOutcome::Reproduced, &notes1, &salt2),
+        Err(Ok(EscrowError::InvalidCommitment))
+    );
+
+    // Valid reveals settle bounty and mint certificate cleanly
+    h.escrow
+        .reveal_verdict(&h.r1, &id, &VerdictOutcome::Reproduced, &notes1, &salt1);
+    assert_eq!(h.escrow.get_verdict_commitment(&id, &h.r1), None);
+
+    h.escrow
+        .reveal_verdict(&h.r2, &id, &VerdictOutcome::Reproduced, &notes2, &salt2);
+    let final_bounty = h.escrow.get_bounty(&id).unwrap();
+    assert_eq!(final_bounty.status, BountyStatus::Finalized);
+    assert_eq!(final_bounty.final_outcome, VerdictOutcome::Reproduced);
+    assert_eq!(final_bounty.certificate_id, Some(1));
+    assert_eq!(h.token.balance(&h.r1), 10_0000000);
+    assert_eq!(h.token.balance(&h.r2), 10_0000000);
     assert_eq!(h.token.balance(&h.escrow.address), 0);
 }

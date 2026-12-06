@@ -83,6 +83,16 @@ pub struct ReplicationSubmitted {
 
 #[contractevent]
 #[derive(Clone, Debug, Eq, PartialEq)]
+pub struct VerdictCommitted {
+    #[topic]
+    pub bounty_id: u64,
+    #[topic]
+    pub reviewer: Address,
+    pub commitment: BytesN<32>,
+}
+
+#[contractevent]
+#[derive(Clone, Debug, Eq, PartialEq)]
 pub struct VerdictCast {
     #[topic]
     pub bounty_id: u64,

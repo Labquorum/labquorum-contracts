@@ -8,14 +8,14 @@ pub mod types;
 mod test;
 
 use soroban_sdk::{
-    Address, BytesN, Env, String, Symbol, Vec, contract, contractclient, contractimpl, token,
+    Address, Bytes, BytesN, Env, String, Symbol, Vec, contract, contractclient, contractimpl, token,
 };
 
 use crate::errors::EscrowError;
 use crate::events::{
     BountyCancelled, BountyClaimed, BountyCreated, BountyExpired, BountyFinalized,
     BountyPoolToppedUp, BountyToppedUp, ClaimSlashed, ReplicationSubmitted, SubmissionRejected,
-    VerdictCast,
+    VerdictCast, VerdictCommitted,
 };
 use crate::types::{
     BPS_DENOMINATOR, Bounty, BountyStatus, DataKey, EscrowConfig, INSTANCE_BUMP_AMOUNT,
@@ -170,6 +170,252 @@ fn clear_votes(env: &Env, bounty_id: u64, voters: &Vec<Address>) {
     env.storage()
         .persistent()
         .remove(&DataKey::BountyVoters(bounty_id));
+
+    let committers_key = DataKey::BountyCommitters(bounty_id);
+    if let Some(committers) = env
+        .storage()
+        .persistent()
+        .get::<DataKey, Vec<Address>>(&committers_key)
+    {
+        for committer in committers.iter() {
+            env.storage()
+                .persistent()
+                .remove(&DataKey::VerdictCommit(bounty_id, committer));
+        }
+        env.storage().persistent().remove(&committers_key);
+    }
+}
+
+fn validate_reviewer_eligibility(
+    env: &Env,
+    cfg: &EscrowConfig,
+    bounty: &Bounty,
+    reviewer: &Address,
+    now: u64,
+) -> Result<(), EscrowError> {
+    if bounty.status != BountyStatus::Submitted {
+        return Err(EscrowError::InvalidStatus);
+    }
+    if now > bounty.review_expires_at {
+        return Err(EscrowError::ReviewWindowExpired);
+    }
+    reviewer.require_auth();
+
+    if bounty.sponsor == *reviewer || bounty.claimant.as_ref() == Some(reviewer) {
+        return Err(EscrowError::ConflictOfInterest);
+    }
+
+    let registry_client = ReviewerRegistryClient::new(env, &cfg.reviewer_registry);
+    if !registry_client.is_active_reviewer(reviewer, &bounty.domain) {
+        return Err(EscrowError::ReviewerNotAccredited);
+    }
+
+    let vote_key = DataKey::Vote(bounty.id, reviewer.clone());
+    if env.storage().persistent().has(&vote_key) {
+        return Err(EscrowError::AlreadyVoted);
+    }
+    Ok(())
+}
+
+fn compute_verdict_commitment(
+    env: &Env,
+    verdict: VerdictOutcome,
+    notes_hash: &BytesN<32>,
+    salt: &BytesN<32>,
+) -> Result<BytesN<32>, EscrowError> {
+    let outcome_tag: u8 = match verdict {
+        VerdictOutcome::Reproduced => 1,
+        VerdictOutcome::FailedToReproduce => 2,
+        VerdictOutcome::Inconclusive => 3,
+        VerdictOutcome::Pending => return Err(EscrowError::InvalidStatus),
+    };
+    let mut preimage = Bytes::new(env);
+    preimage.push_back(outcome_tag);
+    preimage.append(&Bytes::from_array(env, &notes_hash.to_array()));
+    preimage.append(&Bytes::from_array(env, &salt.to_array()));
+    Ok(env.crypto().sha256(&preimage).to_bytes())
+}
+
+fn apply_verdict_and_settle(
+    env: &Env,
+    cfg: &EscrowConfig,
+    mut bounty: Bounty,
+    reviewer: Address,
+    verdict: VerdictOutcome,
+    notes_hash: BytesN<32>,
+    now: u64,
+) -> Result<(), EscrowError> {
+    let bounty_id = bounty.id;
+    let vote_key = DataKey::Vote(bounty_id, reviewer.clone());
+    let record = VoteRecord {
+        reviewer: reviewer.clone(),
+        verdict,
+        notes_hash: notes_hash.clone(),
+        cast_at: now,
+    };
+    env.storage().persistent().set(&vote_key, &record);
+    extend_persistent(env, &vote_key);
+
+    let voters_key = DataKey::BountyVoters(bounty_id);
+    let mut voters: Vec<Address> = env
+        .storage()
+        .persistent()
+        .get(&voters_key)
+        .unwrap_or_else(|| Vec::new(env));
+    voters.push_back(reviewer.clone());
+    env.storage().persistent().set(&voters_key, &voters);
+    extend_persistent(env, &voters_key);
+
+    match verdict {
+        VerdictOutcome::Reproduced => {
+            bounty.reproduced_votes = bounty
+                .reproduced_votes
+                .checked_add(1)
+                .ok_or(EscrowError::Overflow)?;
+        }
+        VerdictOutcome::FailedToReproduce => {
+            bounty.failed_votes = bounty
+                .failed_votes
+                .checked_add(1)
+                .ok_or(EscrowError::Overflow)?;
+        }
+        VerdictOutcome::Inconclusive => {
+            bounty.inconclusive_votes = bounty
+                .inconclusive_votes
+                .checked_add(1)
+                .ok_or(EscrowError::Overflow)?;
+        }
+        VerdictOutcome::Pending => return Err(EscrowError::InvalidStatus),
+    }
+
+    VerdictCast {
+        bounty_id,
+        reviewer,
+        verdict,
+        notes_hash,
+    }
+    .publish(env);
+
+    let quorum_count = match verdict {
+        VerdictOutcome::Reproduced => bounty.reproduced_votes,
+        VerdictOutcome::FailedToReproduce => bounty.failed_votes,
+        VerdictOutcome::Inconclusive => bounty.inconclusive_votes,
+        VerdictOutcome::Pending => return Err(EscrowError::InvalidStatus),
+    };
+
+    if quorum_count >= bounty.required_quorum {
+        let registry_client = ReviewerRegistryClient::new(env, &cfg.reviewer_registry);
+        let token_client = token::Client::new(env, &cfg.token);
+        let escrow_addr = env.current_contract_address();
+
+        if verdict == VerdictOutcome::Inconclusive {
+            let bond = bounty.claim_bond_held;
+            bounty.claim_bond_held = 0;
+            distribute_pool_to_voters(
+                env,
+                &token_client,
+                &escrow_addr,
+                &cfg.treasury,
+                &voters,
+                bounty_id,
+                VerdictOutcome::Inconclusive,
+                bond,
+                &registry_client,
+            )?;
+            clear_votes(env, bounty_id, &voters);
+
+            bounty.claimant = None;
+            bounty.claim_expires_at = 0;
+            bounty.report_hash = None;
+            bounty.report_uri = None;
+            bounty.review_expires_at = 0;
+            bounty.reproduced_votes = 0;
+            bounty.failed_votes = 0;
+            bounty.inconclusive_votes = 0;
+
+            let reopened = now < bounty.claim_deadline;
+            if reopened {
+                bounty.status = BountyStatus::Open;
+            } else {
+                bounty.status = BountyStatus::Expired;
+                let refund = bounty
+                    .reward_amount
+                    .checked_add(bounty.reviewer_pool)
+                    .ok_or(EscrowError::Overflow)?;
+                token_client.transfer(&escrow_addr, &bounty.sponsor, &refund);
+            }
+            save_bounty(env, &bounty);
+
+            SubmissionRejected {
+                bounty_id,
+                bond_slashed: bond,
+                reopened,
+            }
+            .publish(env);
+        } else {
+            let replicator = bounty.claimant.clone().ok_or(EscrowError::InvalidStatus)?;
+            let report_hash = bounty
+                .report_hash
+                .clone()
+                .ok_or(EscrowError::InvalidStatus)?;
+            let report_uri = bounty
+                .report_uri
+                .clone()
+                .ok_or(EscrowError::InvalidStatus)?;
+
+            let replicator_payout = bounty
+                .reward_amount
+                .checked_add(bounty.claim_bond_held)
+                .ok_or(EscrowError::Overflow)?;
+            bounty.claim_bond_held = 0;
+            token_client.transfer(&escrow_addr, &replicator, &replicator_payout);
+
+            distribute_pool_to_voters(
+                env,
+                &token_client,
+                &escrow_addr,
+                &cfg.treasury,
+                &voters,
+                bounty_id,
+                verdict,
+                bounty.reviewer_pool,
+                &registry_client,
+            )?;
+
+            let rep_client = ReplicationRegistryClient::new(env, &cfg.replication_registry);
+            let cert_id = rep_client.mint_certificate(
+                &bounty_id,
+                &bounty.artifact_hash,
+                &bounty.rubric_uri,
+                &report_hash,
+                &report_uri,
+                &bounty.domain,
+                &replicator,
+                &verdict,
+                &quorum_count,
+            );
+
+            bounty.status = BountyStatus::Finalized;
+            bounty.final_outcome = verdict;
+            bounty.certificate_id = Some(cert_id);
+            save_bounty(env, &bounty);
+
+            BountyFinalized {
+                bounty_id,
+                outcome: verdict,
+                replicator,
+                reward_paid: bounty.reward_amount,
+                reviewer_fee_paid: bounty.reviewer_pool,
+                certificate_id: cert_id,
+            }
+            .publish(env);
+        }
+    } else {
+        save_bounty(env, &bounty);
+    }
+
+    extend_instance(env);
+    Ok(())
 }
 
 fn expire_single_bounty(env: &Env, cfg: &EscrowConfig, bounty_id: u64) -> Result<(), EscrowError> {
@@ -634,198 +880,92 @@ impl BountyEscrow {
         notes_hash: BytesN<32>,
     ) -> Result<(), EscrowError> {
         let cfg = read_config(env)?;
-        let mut bounty = read_bounty(env, bounty_id)?;
-        if bounty.status != BountyStatus::Submitted {
-            return Err(EscrowError::InvalidStatus);
-        }
+        let bounty = read_bounty(env, bounty_id)?;
         let now = env.ledger().timestamp();
-        if now > bounty.review_expires_at {
-            return Err(EscrowError::ReviewWindowExpired);
+        validate_reviewer_eligibility(env, &cfg, &bounty, &reviewer, now)?;
+        apply_verdict_and_settle(env, &cfg, bounty, reviewer, verdict, notes_hash, now)
+    }
+
+    /// Commits a blinded SHA-256 verdict digest before revealing to mitigate reviewer herding.
+    pub fn commit_verdict(
+        env: &Env,
+        reviewer: Address,
+        bounty_id: u64,
+        commitment: BytesN<32>,
+    ) -> Result<(), EscrowError> {
+        let cfg = read_config(env)?;
+        let bounty = read_bounty(env, bounty_id)?;
+        let now = env.ledger().timestamp();
+        validate_reviewer_eligibility(env, &cfg, &bounty, &reviewer, now)?;
+
+        let commit_key = DataKey::VerdictCommit(bounty_id, reviewer.clone());
+        if env.storage().persistent().has(&commit_key) {
+            return Err(EscrowError::AlreadyCommitted);
         }
-        reviewer.require_auth();
+        env.storage().persistent().set(&commit_key, &commitment);
+        extend_persistent(env, &commit_key);
 
-        if bounty.sponsor == reviewer || bounty.claimant.as_ref() == Some(&reviewer) {
-            return Err(EscrowError::ConflictOfInterest);
-        }
-
-        let registry_client = ReviewerRegistryClient::new(env, &cfg.reviewer_registry);
-        if !registry_client.is_active_reviewer(&reviewer, &bounty.domain) {
-            return Err(EscrowError::ReviewerNotAccredited);
-        }
-
-        let vote_key = DataKey::Vote(bounty_id, reviewer.clone());
-        if env.storage().persistent().has(&vote_key) {
-            return Err(EscrowError::AlreadyVoted);
-        }
-
-        let record = VoteRecord {
-            reviewer: reviewer.clone(),
-            verdict,
-            notes_hash: notes_hash.clone(),
-            cast_at: now,
-        };
-        env.storage().persistent().set(&vote_key, &record);
-        extend_persistent(env, &vote_key);
-
-        let voters_key = DataKey::BountyVoters(bounty_id);
-        let mut voters: Vec<Address> = env
+        let committers_key = DataKey::BountyCommitters(bounty_id);
+        let mut committers: Vec<Address> = env
             .storage()
             .persistent()
-            .get(&voters_key)
+            .get(&committers_key)
             .unwrap_or_else(|| Vec::new(env));
-        voters.push_back(reviewer.clone());
-        env.storage().persistent().set(&voters_key, &voters);
-        extend_persistent(env, &voters_key);
+        committers.push_back(reviewer.clone());
+        env.storage().persistent().set(&committers_key, &committers);
+        extend_persistent(env, &committers_key);
+        extend_instance(env);
 
-        match verdict {
-            VerdictOutcome::Reproduced => {
-                bounty.reproduced_votes = bounty
-                    .reproduced_votes
-                    .checked_add(1)
-                    .ok_or(EscrowError::Overflow)?;
-            }
-            VerdictOutcome::FailedToReproduce => {
-                bounty.failed_votes = bounty
-                    .failed_votes
-                    .checked_add(1)
-                    .ok_or(EscrowError::Overflow)?;
-            }
-            VerdictOutcome::Inconclusive => {
-                bounty.inconclusive_votes = bounty
-                    .inconclusive_votes
-                    .checked_add(1)
-                    .ok_or(EscrowError::Overflow)?;
-            }
-            VerdictOutcome::Pending => return Err(EscrowError::InvalidStatus),
-        }
-
-        VerdictCast {
+        VerdictCommitted {
             bounty_id,
             reviewer,
-            verdict,
-            notes_hash,
+            commitment,
         }
         .publish(env);
-
-        let quorum_count = match verdict {
-            VerdictOutcome::Reproduced => bounty.reproduced_votes,
-            VerdictOutcome::FailedToReproduce => bounty.failed_votes,
-            VerdictOutcome::Inconclusive => bounty.inconclusive_votes,
-            VerdictOutcome::Pending => return Err(EscrowError::InvalidStatus),
-        };
-
-        if quorum_count >= bounty.required_quorum {
-            let token_client = token::Client::new(env, &cfg.token);
-            let escrow_addr = env.current_contract_address();
-
-            if verdict == VerdictOutcome::Inconclusive {
-                let bond = bounty.claim_bond_held;
-                bounty.claim_bond_held = 0;
-                distribute_pool_to_voters(
-                    env,
-                    &token_client,
-                    &escrow_addr,
-                    &cfg.treasury,
-                    &voters,
-                    bounty_id,
-                    VerdictOutcome::Inconclusive,
-                    bond,
-                    &registry_client,
-                )?;
-                clear_votes(env, bounty_id, &voters);
-
-                bounty.claimant = None;
-                bounty.claim_expires_at = 0;
-                bounty.report_hash = None;
-                bounty.report_uri = None;
-                bounty.review_expires_at = 0;
-                bounty.reproduced_votes = 0;
-                bounty.failed_votes = 0;
-                bounty.inconclusive_votes = 0;
-
-                let reopened = now < bounty.claim_deadline;
-                if reopened {
-                    bounty.status = BountyStatus::Open;
-                } else {
-                    bounty.status = BountyStatus::Expired;
-                    let refund = bounty
-                        .reward_amount
-                        .checked_add(bounty.reviewer_pool)
-                        .ok_or(EscrowError::Overflow)?;
-                    token_client.transfer(&escrow_addr, &bounty.sponsor, &refund);
-                }
-                save_bounty(env, &bounty);
-
-                SubmissionRejected {
-                    bounty_id,
-                    bond_slashed: bond,
-                    reopened,
-                }
-                .publish(env);
-            } else {
-                let replicator = bounty.claimant.clone().ok_or(EscrowError::InvalidStatus)?;
-                let report_hash = bounty
-                    .report_hash
-                    .clone()
-                    .ok_or(EscrowError::InvalidStatus)?;
-                let report_uri = bounty
-                    .report_uri
-                    .clone()
-                    .ok_or(EscrowError::InvalidStatus)?;
-
-                let replicator_payout = bounty
-                    .reward_amount
-                    .checked_add(bounty.claim_bond_held)
-                    .ok_or(EscrowError::Overflow)?;
-                bounty.claim_bond_held = 0;
-                token_client.transfer(&escrow_addr, &replicator, &replicator_payout);
-
-                distribute_pool_to_voters(
-                    env,
-                    &token_client,
-                    &escrow_addr,
-                    &cfg.treasury,
-                    &voters,
-                    bounty_id,
-                    verdict,
-                    bounty.reviewer_pool,
-                    &registry_client,
-                )?;
-
-                let rep_client = ReplicationRegistryClient::new(env, &cfg.replication_registry);
-                let cert_id = rep_client.mint_certificate(
-                    &bounty_id,
-                    &bounty.artifact_hash,
-                    &bounty.rubric_uri,
-                    &report_hash,
-                    &report_uri,
-                    &bounty.domain,
-                    &replicator,
-                    &verdict,
-                    &quorum_count,
-                );
-
-                bounty.status = BountyStatus::Finalized;
-                bounty.final_outcome = verdict;
-                bounty.certificate_id = Some(cert_id);
-                save_bounty(env, &bounty);
-
-                BountyFinalized {
-                    bounty_id,
-                    outcome: verdict,
-                    replicator,
-                    reward_paid: bounty.reward_amount,
-                    reviewer_fee_paid: bounty.reviewer_pool,
-                    certificate_id: cert_id,
-                }
-                .publish(env);
-            }
-        } else {
-            save_bounty(env, &bounty);
-        }
-
-        extend_instance(env);
         Ok(())
+    }
+
+    /// Reveals a previously committed verdict, verifies its SHA-256 commitment preimage, and settles if quorum is met.
+    pub fn reveal_verdict(
+        env: &Env,
+        reviewer: Address,
+        bounty_id: u64,
+        verdict: VerdictOutcome,
+        notes_hash: BytesN<32>,
+        salt: BytesN<32>,
+    ) -> Result<(), EscrowError> {
+        let cfg = read_config(env)?;
+        let bounty = read_bounty(env, bounty_id)?;
+        let now = env.ledger().timestamp();
+        validate_reviewer_eligibility(env, &cfg, &bounty, &reviewer, now)?;
+
+        let commit_key = DataKey::VerdictCommit(bounty_id, reviewer.clone());
+        let expected: BytesN<32> = env
+            .storage()
+            .persistent()
+            .get(&commit_key)
+            .ok_or(EscrowError::CommitmentMissing)?;
+        let computed = compute_verdict_commitment(env, verdict, &notes_hash, &salt)?;
+        if computed != expected {
+            return Err(EscrowError::InvalidCommitment);
+        }
+        env.storage().persistent().remove(&commit_key);
+
+        apply_verdict_and_settle(env, &cfg, bounty, reviewer, verdict, notes_hash, now)
+    }
+
+    /// Returns a reviewer's pending blinded verdict commitment for `bounty_id`, if present.
+    pub fn get_verdict_commitment(
+        env: &Env,
+        bounty_id: u64,
+        reviewer: Address,
+    ) -> Option<BytesN<32>> {
+        let key = DataKey::VerdictCommit(bounty_id, reviewer);
+        let commit = env.storage().persistent().get(&key);
+        if commit.is_some() {
+            extend_persistent(env, &key);
+        }
+        commit
     }
 
     /// Refunds expired `Open` or unreviewed `Submitted` bounties back to sponsor and claimant.
