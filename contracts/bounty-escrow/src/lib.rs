@@ -1,0 +1,755 @@
+#![no_std]
+
+pub mod errors;
+pub mod events;
+pub mod types;
+
+#[cfg(test)]
+mod test;
+
+use soroban_sdk::{
+    contract, contractclient, contractimpl, token, Address, BytesN, Env, String, Symbol, Vec,
+};
+
+use crate::errors::EscrowError;
+use crate::events::{
+    BountyCancelled, BountyClaimed, BountyCreated, BountyExpired, BountyFinalized, ClaimSlashed,
+    ReplicationSubmitted, SubmissionRejected, VerdictCast,
+};
+use crate::types::{
+    Bounty, BountyStatus, DataKey, EscrowConfig, ProtocolParams, VerdictOutcome, VoteRecord,
+    BPS_DENOMINATOR, INSTANCE_BUMP_AMOUNT, INSTANCE_LIFETIME_THRESHOLD, PERSISTENT_BUMP_AMOUNT,
+    PERSISTENT_LIFETIME_THRESHOLD,
+};
+
+#[contractclient(name = "ReviewerRegistryClient")]
+pub trait ReviewerRegistryInterface {
+    fn is_active_reviewer(env: Env, reviewer: Address, domain: Symbol) -> bool;
+    fn get_params(env: Env) -> ProtocolParams;
+    fn record_verdict_stats(env: Env, reviewer: Address, agreed_with_quorum: bool);
+}
+
+#[contractclient(name = "ReplicationRegistryClient")]
+pub trait ReplicationRegistryInterface {
+    fn mint_certificate(
+        env: Env,
+        bounty_id: u64,
+        artifact_hash: BytesN<32>,
+        target_uri: String,
+        report_hash: BytesN<32>,
+        report_uri: String,
+        domain: Symbol,
+        replicator: Address,
+        outcome: VerdictOutcome,
+        quorum_votes: u32,
+    ) -> u64;
+}
+
+#[contract]
+pub struct BountyEscrow;
+
+fn extend_instance(env: &Env) {
+    env.storage()
+        .instance()
+        .extend_ttl(INSTANCE_LIFETIME_THRESHOLD, INSTANCE_BUMP_AMOUNT);
+}
+
+fn extend_persistent(env: &Env, key: &DataKey) {
+    env.storage().persistent().extend_ttl(
+        key,
+        PERSISTENT_LIFETIME_THRESHOLD,
+        PERSISTENT_BUMP_AMOUNT,
+    );
+}
+
+fn read_config(env: &Env) -> Result<EscrowConfig, EscrowError> {
+    env.storage()
+        .instance()
+        .get(&DataKey::Config)
+        .ok_or(EscrowError::NotInitialized)
+}
+
+fn read_bounty(env: &Env, bounty_id: u64) -> Result<Bounty, EscrowError> {
+    let key = DataKey::Bounty(bounty_id);
+    let bounty = env
+        .storage()
+        .persistent()
+        .get(&key)
+        .ok_or(EscrowError::BountyNotFound)?;
+    extend_persistent(env, &key);
+    Ok(bounty)
+}
+
+fn save_bounty(env: &Env, bounty: &Bounty) {
+    let key = DataKey::Bounty(bounty.id);
+    env.storage().persistent().set(&key, bounty);
+    extend_persistent(env, &key);
+}
+
+fn compute_claim_bond(reward_amount: i128, params: &ProtocolParams) -> Result<i128, EscrowError> {
+    let pct_bond = reward_amount
+        .checked_mul(i128::from(params.min_bond_bps))
+        .ok_or(EscrowError::Overflow)?
+        .checked_div(BPS_DENOMINATOR)
+        .ok_or(EscrowError::Overflow)?;
+    let floored = if pct_bond > params.min_bond_amount {
+        pct_bond
+    } else {
+        params.min_bond_amount
+    };
+    Ok(if floored > reward_amount {
+        reward_amount
+    } else {
+        floored
+    })
+}
+
+fn distribute_pool_to_voters(
+    env: &Env,
+    token_client: &token::Client,
+    escrow_addr: &Address,
+    treasury: &Address,
+    voters: &Vec<Address>,
+    bounty_id: u64,
+    winning_outcome: VerdictOutcome,
+    pool_amount: i128,
+    registry_client: &ReviewerRegistryClient,
+) -> Result<(), EscrowError> {
+    let mut concurring: Vec<Address> = Vec::new(env);
+    for voter in voters.iter() {
+        let vote_key = DataKey::Vote(bounty_id, voter.clone());
+        if let Some(vote) = env.storage().persistent().get::<DataKey, VoteRecord>(&vote_key) {
+            let agreed = vote.verdict == winning_outcome;
+            registry_client.record_verdict_stats(&voter, &agreed);
+            if agreed {
+                concurring.push_back(voter);
+            }
+        }
+    }
+
+    let count = i128::from(concurring.len());
+    if count > 0 && pool_amount > 0 {
+        let per_reviewer = pool_amount
+            .checked_div(count)
+            .ok_or(EscrowError::Overflow)?;
+        let distributed = per_reviewer
+            .checked_mul(count)
+            .ok_or(EscrowError::Overflow)?;
+        let remainder = pool_amount
+            .checked_sub(distributed)
+            .ok_or(EscrowError::Overflow)?;
+        if per_reviewer > 0 {
+            for reviewer in concurring.iter() {
+                token_client.transfer(escrow_addr, &reviewer, &per_reviewer);
+            }
+        }
+        if remainder > 0 {
+            token_client.transfer(escrow_addr, treasury, &remainder);
+        }
+    } else if pool_amount > 0 {
+        token_client.transfer(escrow_addr, treasury, &pool_amount);
+    }
+
+    Ok(())
+}
+
+fn clear_votes(env: &Env, bounty_id: u64, voters: &Vec<Address>) {
+    for voter in voters.iter() {
+        env.storage()
+            .persistent()
+            .remove(&DataKey::Vote(bounty_id, voter));
+    }
+    env.storage()
+        .persistent()
+        .remove(&DataKey::BountyVoters(bounty_id));
+}
+
+#[contractimpl]
+impl BountyEscrow {
+    pub fn initialize(
+        env: &Env,
+        admin: Address,
+        token: Address,
+        reviewer_registry: Address,
+        replication_registry: Address,
+        treasury: Address,
+    ) -> Result<(), EscrowError> {
+        if env.storage().instance().has(&DataKey::Config) {
+            return Err(EscrowError::AlreadyInitialized);
+        }
+        admin.require_auth();
+        let cfg = EscrowConfig {
+            admin,
+            token,
+            reviewer_registry,
+            replication_registry,
+            treasury,
+        };
+        env.storage().instance().set(&DataKey::Config, &cfg);
+        env.storage().instance().set(&DataKey::BountyCount, &0u64);
+        extend_instance(env);
+        Ok(())
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn create_bounty(
+        env: &Env,
+        sponsor: Address,
+        title: String,
+        artifact_hash: BytesN<32>,
+        rubric_uri: String,
+        domain: Symbol,
+        reward_amount: i128,
+        reviewer_pool: i128,
+        required_quorum: u32,
+        claim_deadline: u64,
+    ) -> Result<u64, EscrowError> {
+        let cfg = read_config(env)?;
+        sponsor.require_auth();
+
+        if reward_amount <= 0 || reviewer_pool <= 0 {
+            return Err(EscrowError::InvalidAmount);
+        }
+        if required_quorum == 0 {
+            return Err(EscrowError::InvalidQuorum);
+        }
+        let now = env.ledger().timestamp();
+        if claim_deadline <= now {
+            return Err(EscrowError::InvalidDeadline);
+        }
+
+        let total_deposit = reward_amount
+            .checked_add(reviewer_pool)
+            .ok_or(EscrowError::Overflow)?;
+        let token_client = token::Client::new(env, &cfg.token);
+        token_client.transfer(&sponsor, &env.current_contract_address(), &total_deposit);
+
+        let current: u64 = env
+            .storage()
+            .instance()
+            .get(&DataKey::BountyCount)
+            .unwrap_or(0);
+        let bounty_id = current.checked_add(1).ok_or(EscrowError::Overflow)?;
+        env.storage()
+            .instance()
+            .set(&DataKey::BountyCount, &bounty_id);
+
+        let bounty = Bounty {
+            id: bounty_id,
+            sponsor: sponsor.clone(),
+            title,
+            artifact_hash: artifact_hash.clone(),
+            rubric_uri,
+            domain: domain.clone(),
+            reward_amount,
+            reviewer_pool,
+            required_quorum,
+            claim_deadline,
+            status: BountyStatus::Open,
+            claimant: None,
+            claim_bond_held: 0,
+            claim_expires_at: 0,
+            report_hash: None,
+            report_uri: None,
+            review_expires_at: 0,
+            reproduced_votes: 0,
+            failed_votes: 0,
+            inconclusive_votes: 0,
+            final_outcome: VerdictOutcome::Pending,
+            certificate_id: None,
+            created_at: now,
+        };
+        save_bounty(env, &bounty);
+        extend_instance(env);
+
+        BountyCreated {
+            bounty_id,
+            sponsor,
+            domain,
+            artifact_hash,
+            reward_amount,
+            reviewer_pool,
+            required_quorum,
+            claim_deadline,
+        }
+        .publish(env);
+
+        Ok(bounty_id)
+    }
+
+    pub fn cancel_bounty(env: &Env, sponsor: Address, bounty_id: u64) -> Result<(), EscrowError> {
+        let cfg = read_config(env)?;
+        let mut bounty = read_bounty(env, bounty_id)?;
+        if bounty.status != BountyStatus::Open {
+            return Err(EscrowError::InvalidStatus);
+        }
+        if bounty.sponsor != sponsor {
+            return Err(EscrowError::UnauthorizedClaimant);
+        }
+        sponsor.require_auth();
+
+        let refund = bounty
+            .reward_amount
+            .checked_add(bounty.reviewer_pool)
+            .ok_or(EscrowError::Overflow)?;
+        bounty.status = BountyStatus::Cancelled;
+        save_bounty(env, &bounty);
+
+        let token_client = token::Client::new(env, &cfg.token);
+        token_client.transfer(&env.current_contract_address(), &sponsor, &refund);
+        extend_instance(env);
+
+        BountyCancelled {
+            bounty_id,
+            sponsor,
+            refunded_amount: refund,
+        }
+        .publish(env);
+
+        Ok(())
+    }
+
+    pub fn claim_bounty(env: &Env, claimant: Address, bounty_id: u64) -> Result<(), EscrowError> {
+        let cfg = read_config(env)?;
+        let mut bounty = read_bounty(env, bounty_id)?;
+        if bounty.status != BountyStatus::Open {
+            return Err(EscrowError::InvalidStatus);
+        }
+        if bounty.sponsor == claimant {
+            return Err(EscrowError::SelfClaimForbidden);
+        }
+        let now = env.ledger().timestamp();
+        if now >= bounty.claim_deadline {
+            return Err(EscrowError::InvalidDeadline);
+        }
+        claimant.require_auth();
+
+        let registry_client = ReviewerRegistryClient::new(env, &cfg.reviewer_registry);
+        let params = registry_client.get_params();
+        let bond = compute_claim_bond(bounty.reward_amount, &params)?;
+
+        if bond > 0 {
+            let token_client = token::Client::new(env, &cfg.token);
+            token_client.transfer(&claimant, &env.current_contract_address(), &bond);
+        }
+
+        let expires_at = now
+            .checked_add(params.claim_window_secs)
+            .ok_or(EscrowError::Overflow)?;
+        bounty.status = BountyStatus::Claimed;
+        bounty.claimant = Some(claimant.clone());
+        bounty.claim_bond_held = bond;
+        bounty.claim_expires_at = expires_at;
+        save_bounty(env, &bounty);
+        extend_instance(env);
+
+        BountyClaimed {
+            bounty_id,
+            claimant,
+            bond_amount: bond,
+            claim_expires_at: expires_at,
+        }
+        .publish(env);
+
+        Ok(())
+    }
+
+    pub fn slash_expired_claim(
+        env: &Env,
+        caller: Address,
+        bounty_id: u64,
+    ) -> Result<(), EscrowError> {
+        caller.require_auth();
+        let cfg = read_config(env)?;
+        let mut bounty = read_bounty(env, bounty_id)?;
+        if bounty.status != BountyStatus::Claimed {
+            return Err(EscrowError::InvalidStatus);
+        }
+        let now = env.ledger().timestamp();
+        if now <= bounty.claim_expires_at {
+            return Err(EscrowError::ClaimWindowActive);
+        }
+
+        let forfeited = bounty.claim_bond_held;
+        bounty.claim_bond_held = 0;
+        bounty.claimant = None;
+        bounty.claim_expires_at = 0;
+
+        let expired_bounty = now >= bounty.claim_deadline;
+        if expired_bounty {
+            bounty.status = BountyStatus::Expired;
+            let total_refund = bounty
+                .reward_amount
+                .checked_add(bounty.reviewer_pool)
+                .ok_or(EscrowError::Overflow)?
+                .checked_add(forfeited)
+                .ok_or(EscrowError::Overflow)?;
+            save_bounty(env, &bounty);
+            let token_client = token::Client::new(env, &cfg.token);
+            token_client.transfer(&env.current_contract_address(), &bounty.sponsor, &total_refund);
+        } else {
+            bounty.status = BountyStatus::Open;
+            bounty.reward_amount = bounty
+                .reward_amount
+                .checked_add(forfeited)
+                .ok_or(EscrowError::Overflow)?;
+            save_bounty(env, &bounty);
+        }
+        extend_instance(env);
+
+        ClaimSlashed {
+            bounty_id,
+            forfeited_bond: forfeited,
+            expired_bounty,
+        }
+        .publish(env);
+
+        Ok(())
+    }
+
+    pub fn submit_replication(
+        env: &Env,
+        claimant: Address,
+        bounty_id: u64,
+        report_hash: BytesN<32>,
+        report_uri: String,
+    ) -> Result<(), EscrowError> {
+        let cfg = read_config(env)?;
+        let mut bounty = read_bounty(env, bounty_id)?;
+        if bounty.status != BountyStatus::Claimed {
+            return Err(EscrowError::InvalidStatus);
+        }
+        if bounty.claimant.as_ref() != Some(&claimant) {
+            return Err(EscrowError::UnauthorizedClaimant);
+        }
+        claimant.require_auth();
+
+        let now = env.ledger().timestamp();
+        if now > bounty.claim_expires_at {
+            return Err(EscrowError::ClaimWindowExpired);
+        }
+
+        let registry_client = ReviewerRegistryClient::new(env, &cfg.reviewer_registry);
+        let params = registry_client.get_params();
+        let review_expires = now
+            .checked_add(params.review_window_secs)
+            .ok_or(EscrowError::Overflow)?;
+
+        bounty.status = BountyStatus::Submitted;
+        bounty.report_hash = Some(report_hash.clone());
+        bounty.report_uri = Some(report_uri.clone());
+        bounty.review_expires_at = review_expires;
+        save_bounty(env, &bounty);
+        extend_instance(env);
+
+        ReplicationSubmitted {
+            bounty_id,
+            claimant,
+            report_hash,
+            report_uri,
+            review_expires_at: review_expires,
+        }
+        .publish(env);
+
+        Ok(())
+    }
+
+    pub fn cast_verdict(
+        env: &Env,
+        reviewer: Address,
+        bounty_id: u64,
+        verdict: VerdictOutcome,
+        notes_hash: BytesN<32>,
+    ) -> Result<(), EscrowError> {
+        let cfg = read_config(env)?;
+        let mut bounty = read_bounty(env, bounty_id)?;
+        if bounty.status != BountyStatus::Submitted {
+            return Err(EscrowError::InvalidStatus);
+        }
+        let now = env.ledger().timestamp();
+        if now > bounty.review_expires_at {
+            return Err(EscrowError::ReviewWindowExpired);
+        }
+        reviewer.require_auth();
+
+        if bounty.sponsor == reviewer || bounty.claimant.as_ref() == Some(&reviewer) {
+            return Err(EscrowError::ConflictOfInterest);
+        }
+
+        let registry_client = ReviewerRegistryClient::new(env, &cfg.reviewer_registry);
+        if !registry_client.is_active_reviewer(&reviewer, &bounty.domain) {
+            return Err(EscrowError::ReviewerNotAccredited);
+        }
+
+        let vote_key = DataKey::Vote(bounty_id, reviewer.clone());
+        if env.storage().persistent().has(&vote_key) {
+            return Err(EscrowError::AlreadyVoted);
+        }
+
+        let record = VoteRecord {
+            reviewer: reviewer.clone(),
+            verdict,
+            notes_hash: notes_hash.clone(),
+            cast_at: now,
+        };
+        env.storage().persistent().set(&vote_key, &record);
+        extend_persistent(env, &vote_key);
+
+        let voters_key = DataKey::BountyVoters(bounty_id);
+        let mut voters: Vec<Address> = env
+            .storage()
+            .persistent()
+            .get(&voters_key)
+            .unwrap_or_else(|| Vec::new(env));
+        voters.push_back(reviewer.clone());
+        env.storage().persistent().set(&voters_key, &voters);
+        extend_persistent(env, &voters_key);
+
+        match verdict {
+            VerdictOutcome::Reproduced => {
+                bounty.reproduced_votes = bounty
+                    .reproduced_votes
+                    .checked_add(1)
+                    .ok_or(EscrowError::Overflow)?;
+            }
+            VerdictOutcome::FailedToReproduce => {
+                bounty.failed_votes = bounty
+                    .failed_votes
+                    .checked_add(1)
+                    .ok_or(EscrowError::Overflow)?;
+            }
+            VerdictOutcome::Inconclusive => {
+                bounty.inconclusive_votes = bounty
+                    .inconclusive_votes
+                    .checked_add(1)
+                    .ok_or(EscrowError::Overflow)?;
+            }
+            VerdictOutcome::Pending => return Err(EscrowError::InvalidStatus),
+        }
+
+        VerdictCast {
+            bounty_id,
+            reviewer,
+            verdict,
+            notes_hash,
+        }
+        .publish(env);
+
+        let quorum_count = match verdict {
+            VerdictOutcome::Reproduced => bounty.reproduced_votes,
+            VerdictOutcome::FailedToReproduce => bounty.failed_votes,
+            VerdictOutcome::Inconclusive => bounty.inconclusive_votes,
+            VerdictOutcome::Pending => return Err(EscrowError::InvalidStatus),
+        };
+
+        if quorum_count >= bounty.required_quorum {
+            let token_client = token::Client::new(env, &cfg.token);
+            let escrow_addr = env.current_contract_address();
+
+            if verdict == VerdictOutcome::Inconclusive {
+                let bond = bounty.claim_bond_held;
+                bounty.claim_bond_held = 0;
+                distribute_pool_to_voters(
+                    env,
+                    &token_client,
+                    &escrow_addr,
+                    &cfg.treasury,
+                    &voters,
+                    bounty_id,
+                    VerdictOutcome::Inconclusive,
+                    bond,
+                    &registry_client,
+                )?;
+                clear_votes(env, bounty_id, &voters);
+
+                bounty.claimant = None;
+                bounty.claim_expires_at = 0;
+                bounty.report_hash = None;
+                bounty.report_uri = None;
+                bounty.review_expires_at = 0;
+                bounty.reproduced_votes = 0;
+                bounty.failed_votes = 0;
+                bounty.inconclusive_votes = 0;
+
+                let reopened = now < bounty.claim_deadline;
+                if reopened {
+                    bounty.status = BountyStatus::Open;
+                } else {
+                    bounty.status = BountyStatus::Expired;
+                    let refund = bounty
+                        .reward_amount
+                        .checked_add(bounty.reviewer_pool)
+                        .ok_or(EscrowError::Overflow)?;
+                    token_client.transfer(&escrow_addr, &bounty.sponsor, &refund);
+                }
+                save_bounty(env, &bounty);
+
+                SubmissionRejected {
+                    bounty_id,
+                    bond_slashed: bond,
+                    reopened,
+                }
+                .publish(env);
+            } else {
+                let replicator = bounty
+                    .claimant
+                    .clone()
+                    .ok_or(EscrowError::InvalidStatus)?;
+                let report_hash = bounty
+                    .report_hash
+                    .clone()
+                    .ok_or(EscrowError::InvalidStatus)?;
+                let report_uri = bounty
+                    .report_uri
+                    .clone()
+                    .ok_or(EscrowError::InvalidStatus)?;
+
+                let replicator_payout = bounty
+                    .reward_amount
+                    .checked_add(bounty.claim_bond_held)
+                    .ok_or(EscrowError::Overflow)?;
+                bounty.claim_bond_held = 0;
+                token_client.transfer(&escrow_addr, &replicator, &replicator_payout);
+
+                distribute_pool_to_voters(
+                    env,
+                    &token_client,
+                    &escrow_addr,
+                    &cfg.treasury,
+                    &voters,
+                    bounty_id,
+                    verdict,
+                    bounty.reviewer_pool,
+                    &registry_client,
+                )?;
+
+                let rep_client = ReplicationRegistryClient::new(env, &cfg.replication_registry);
+                let cert_id = rep_client.mint_certificate(
+                    &bounty_id,
+                    &bounty.artifact_hash,
+                    &bounty.rubric_uri,
+                    &report_hash,
+                    &report_uri,
+                    &bounty.domain,
+                    &replicator,
+                    &verdict,
+                    &quorum_count,
+                );
+
+                bounty.status = BountyStatus::Finalized;
+                bounty.final_outcome = verdict;
+                bounty.certificate_id = Some(cert_id);
+                save_bounty(env, &bounty);
+
+                BountyFinalized {
+                    bounty_id,
+                    outcome: verdict,
+                    replicator,
+                    reward_paid: bounty.reward_amount,
+                    reviewer_fee_paid: bounty.reviewer_pool,
+                    certificate_id: cert_id,
+                }
+                .publish(env);
+            }
+        } else {
+            save_bounty(env, &bounty);
+        }
+
+        extend_instance(env);
+        Ok(())
+    }
+
+    pub fn expire_bounty(env: &Env, caller: Address, bounty_id: u64) -> Result<(), EscrowError> {
+        caller.require_auth();
+        let cfg = read_config(env)?;
+        let mut bounty = read_bounty(env, bounty_id)?;
+        let now = env.ledger().timestamp();
+        let token_client = token::Client::new(env, &cfg.token);
+        let escrow_addr = env.current_contract_address();
+
+        let (sponsor_refund, bond_refund) = match bounty.status {
+            BountyStatus::Open => {
+                if now < bounty.claim_deadline {
+                    return Err(EscrowError::DeadlineNotReached);
+                }
+                let refund = bounty
+                    .reward_amount
+                    .checked_add(bounty.reviewer_pool)
+                    .ok_or(EscrowError::Overflow)?;
+                (refund, 0i128)
+            }
+            BountyStatus::Submitted => {
+                if now <= bounty.review_expires_at {
+                    return Err(EscrowError::ReviewWindowActive);
+                }
+                let refund = bounty
+                    .reward_amount
+                    .checked_add(bounty.reviewer_pool)
+                    .ok_or(EscrowError::Overflow)?;
+                let bond = bounty.claim_bond_held;
+                bounty.claim_bond_held = 0;
+                if bond > 0 {
+                    if let Some(claimant) = bounty.claimant.as_ref() {
+                        token_client.transfer(&escrow_addr, claimant, &bond);
+                    }
+                }
+                (refund, bond)
+            }
+            _ => return Err(EscrowError::InvalidStatus),
+        };
+
+        bounty.status = BountyStatus::Expired;
+        save_bounty(env, &bounty);
+        token_client.transfer(&escrow_addr, &bounty.sponsor, &sponsor_refund);
+        extend_instance(env);
+
+        BountyExpired {
+            bounty_id,
+            sponsor_refund,
+            claimant_bond_refund: bond_refund,
+        }
+        .publish(env);
+
+        Ok(())
+    }
+
+    pub fn get_bounty(env: &Env, bounty_id: u64) -> Option<Bounty> {
+        let key = DataKey::Bounty(bounty_id);
+        let bounty = env.storage().persistent().get(&key);
+        if bounty.is_some() {
+            extend_persistent(env, &key);
+        }
+        bounty
+    }
+
+    pub fn get_votes(env: &Env, bounty_id: u64) -> Vec<VoteRecord> {
+        let voters_key = DataKey::BountyVoters(bounty_id);
+        let voters: Vec<Address> = env
+            .storage()
+            .persistent()
+            .get(&voters_key)
+            .unwrap_or_else(|| Vec::new(env));
+        let mut records: Vec<VoteRecord> = Vec::new(env);
+        for voter in voters.iter() {
+            if let Some(vote) = env
+                .storage()
+                .persistent()
+                .get::<DataKey, VoteRecord>(&DataKey::Vote(bounty_id, voter))
+            {
+                records.push_back(vote);
+            }
+        }
+        records
+    }
+
+    pub fn get_config(env: &Env) -> Result<EscrowConfig, EscrowError> {
+        read_config(env)
+    }
+
+    pub fn bounty_count(env: &Env) -> u64 {
+        env.storage()
+            .instance()
+            .get(&DataKey::BountyCount)
+            .unwrap_or(0)
+    }
+}

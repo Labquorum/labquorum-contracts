@@ -1,0 +1,302 @@
+use soroban_sdk::{
+    symbol_short,
+    testutils::{Address as _, Ledger as _},
+    Address, BytesN, Env, String,
+};
+
+use replication_registry::{ReplicationRegistry, ReplicationRegistryClient};
+use reviewer_registry::{
+    types::ProtocolParams as RegistryParams, ReviewerRegistry, ReviewerRegistryClient,
+};
+use test_faucet::{TestFaucetToken, TestFaucetTokenClient};
+
+use crate::errors::EscrowError;
+use crate::types::{BountyStatus, VerdictOutcome};
+use crate::{BountyEscrow, BountyEscrowClient};
+
+struct Harness<'a> {
+    env: Env,
+    admin: Address,
+    treasury: Address,
+    sponsor: Address,
+    claimant: Address,
+    r1: Address,
+    r2: Address,
+    r3: Address,
+    token: TestFaucetTokenClient<'a>,
+    rev_reg: ReviewerRegistryClient<'a>,
+    rep_reg: ReplicationRegistryClient<'a>,
+    escrow: BountyEscrowClient<'a>,
+}
+
+fn setup<'a>() -> Harness<'a> {
+    let env = Env::default();
+    env.mock_all_auths();
+    env.ledger().set_timestamp(1_000_000);
+
+    let admin = Address::generate(&env);
+    let treasury = Address::generate(&env);
+    let sponsor = Address::generate(&env);
+    let claimant = Address::generate(&env);
+    let r1 = Address::generate(&env);
+    let r2 = Address::generate(&env);
+    let r3 = Address::generate(&env);
+
+    let token_id = env.register(TestFaucetToken, ());
+    let rev_id = env.register(ReviewerRegistry, ());
+    let rep_id = env.register(ReplicationRegistry, ());
+    let escrow_id = env.register(BountyEscrow, ());
+
+    let token = TestFaucetTokenClient::new(&env, &token_id);
+    let rev_reg = ReviewerRegistryClient::new(&env, &rev_id);
+    let rep_reg = ReplicationRegistryClient::new(&env, &rep_id);
+    let escrow = BountyEscrowClient::new(&env, &escrow_id);
+
+    token.initialize(
+        &admin,
+        &7u32,
+        &String::from_str(&env, "LabQuorum Test USDC"),
+        &String::from_str(&env, "USDC"),
+    );
+    token.mint(&sponsor, &1_000_0000000);
+    token.mint(&claimant, &500_0000000);
+
+    rev_reg.initialize(
+        &admin,
+        &RegistryParams {
+            min_bond_bps: 1_000,
+            min_bond_amount: 5_0000000,
+            default_quorum_k: 2,
+            claim_window_secs: 7 * 86_400,
+            review_window_secs: 5 * 86_400,
+        },
+    );
+    rev_reg.set_escrow(&escrow_id);
+
+    let aff = BytesN::from_array(&env, &[9u8; 32]);
+    rev_reg.register_reviewer(&r1, &symbol_short!("CS_SYS"), &aff);
+    rev_reg.register_reviewer(&r2, &symbol_short!("CS_SYS"), &aff);
+    rev_reg.register_reviewer(&r3, &symbol_short!("ALL"), &aff);
+
+    rep_reg.initialize(&admin);
+    rep_reg.set_escrow(&escrow_id);
+
+    escrow.initialize(&admin, &token_id, &rev_id, &rep_id, &treasury);
+
+    Harness {
+        env,
+        admin,
+        treasury,
+        sponsor,
+        claimant,
+        r1,
+        r2,
+        r3,
+        token,
+        rev_reg,
+        rep_reg,
+        escrow,
+    }
+}
+
+#[test]
+fn test_full_replication_quorum_flow() {
+    let h = setup();
+    let artifact = BytesN::from_array(&h.env, &[1u8; 32]);
+    let report = BytesN::from_array(&h.env, &[2u8; 32]);
+    let notes = BytesN::from_array(&h.env, &[3u8; 32]);
+
+    // 100 USDC reward + 21 USDC reviewer pool (odd split tests treasury remainder!)
+    let bounty_id = h.escrow.create_bounty(
+        &h.sponsor,
+        &String::from_str(&h.env, "Reproduce Raft Consensus TLA+ Lab"),
+        &artifact,
+        &String::from_str(&h.env, "ipfs://bafyrubric"),
+        &symbol_short!("CS_SYS"),
+        &100_0000000,
+        &21_0000001,
+        &2u32,
+        &(1_000_000 + 30 * 86_400),
+    );
+    assert_eq!(bounty_id, 1);
+    assert_eq!(h.token.balance(&h.escrow.address), 121_0000001);
+
+    h.escrow.claim_bounty(&h.claimant, &bounty_id);
+    // 10% of 100 USDC = 10 USDC bond
+    assert_eq!(h.token.balance(&h.claimant), 490_0000000);
+    assert_eq!(h.token.balance(&h.escrow.address), 131_0000001);
+
+    h.escrow.submit_replication(
+        &h.claimant,
+        &bounty_id,
+        &report,
+        &String::from_str(&h.env, "ipfs://bafyreport"),
+    );
+
+    // r1 votes FailedToReproduce (dissenting), r2 & r3 vote Reproduced (quorum=2)
+    h.escrow
+        .cast_verdict(&h.r1, &bounty_id, &VerdictOutcome::FailedToReproduce, &notes);
+    h.escrow
+        .cast_verdict(&h.r2, &bounty_id, &VerdictOutcome::Reproduced, &notes);
+    h.escrow
+        .cast_verdict(&h.r3, &bounty_id, &VerdictOutcome::Reproduced, &notes);
+
+    let b = h.escrow.get_bounty(&bounty_id).unwrap();
+    assert_eq!(b.status, BountyStatus::Finalized);
+    assert_eq!(b.final_outcome, VerdictOutcome::Reproduced);
+    assert_eq!(b.certificate_id, Some(1));
+
+    // Replicator receives 100 USDC reward + 10 USDC bond back = 600 USDC total
+    assert_eq!(h.token.balance(&h.claimant), 600_0000000);
+    // r2 and r3 each receive 10_5000000; 1 stroop remainder goes to treasury
+    assert_eq!(h.token.balance(&h.r2), 10_5000000);
+    assert_eq!(h.token.balance(&h.r3), 10_5000000);
+    assert_eq!(h.token.balance(&h.r1), 0);
+    assert_eq!(h.token.balance(&h.treasury), 1);
+    assert_eq!(h.token.balance(&h.escrow.address), 0);
+
+    // Certificate minted and reviewer stats updated
+    let cert = h.rep_reg.get_certificate(&1).unwrap();
+    assert_eq!(cert.replicator, h.claimant);
+    assert_eq!(
+        cert.outcome,
+        replication_registry::types::VerdictOutcome::Reproduced
+    );
+
+    let p1 = h.rev_reg.get_reviewer(&h.r1).unwrap();
+    assert_eq!(p1.verdicts_submitted, 1);
+    assert_eq!(p1.quorum_agreements, 0);
+
+    let p2 = h.rev_reg.get_reviewer(&h.r2).unwrap();
+    assert_eq!(p2.verdicts_submitted, 1);
+    assert_eq!(p2.quorum_agreements, 1);
+}
+
+#[test]
+fn test_slash_expired_claim_and_reopen() {
+    let h = setup();
+    let artifact = BytesN::from_array(&h.env, &[4u8; 32]);
+    let bounty_id = h.escrow.create_bounty(
+        &h.sponsor,
+        &String::from_str(&h.env, "Verify CRISPR Off-Target Notebook"),
+        &artifact,
+        &String::from_str(&h.env, "ipfs://rubric"),
+        &symbol_short!("ALL"),
+        &100_0000000,
+        &20_0000000,
+        &2u32,
+        &(1_000_000 + 30 * 86_400),
+    );
+
+    h.escrow.claim_bounty(&h.claimant, &bounty_id);
+    // Advance past 7-day claim window
+    h.env.ledger().set_timestamp(1_000_000 + 7 * 86_400 + 1);
+
+    h.escrow.slash_expired_claim(&h.admin, &bounty_id);
+    let b = h.escrow.get_bounty(&bounty_id).unwrap();
+    assert_eq!(b.status, BountyStatus::Open);
+    assert_eq!(b.reward_amount, 110_0000000);
+    assert_eq!(b.claim_bond_held, 0);
+}
+
+#[test]
+fn test_inconclusive_quorum_slashes_bond_and_reopens() {
+    let h = setup();
+    let artifact = BytesN::from_array(&h.env, &[5u8; 32]);
+    let report = BytesN::from_array(&h.env, &[6u8; 32]);
+    let notes = BytesN::from_array(&h.env, &[7u8; 32]);
+
+    let bounty_id = h.escrow.create_bounty(
+        &h.sponsor,
+        &String::from_str(&h.env, "Econometrics Panel Replication"),
+        &artifact,
+        &String::from_str(&h.env, "ipfs://rubric"),
+        &symbol_short!("CS_SYS"),
+        &100_0000000,
+        &20_0000000,
+        &2u32,
+        &(1_000_000 + 30 * 86_400),
+    );
+    h.escrow.claim_bounty(&h.claimant, &bounty_id);
+    h.escrow.submit_replication(
+        &h.claimant,
+        &bounty_id,
+        &report,
+        &String::from_str(&h.env, "ipfs://bad-report"),
+    );
+
+    h.escrow
+        .cast_verdict(&h.r1, &bounty_id, &VerdictOutcome::Inconclusive, &notes);
+    h.escrow
+        .cast_verdict(&h.r2, &bounty_id, &VerdictOutcome::Inconclusive, &notes);
+
+    let b = h.escrow.get_bounty(&bounty_id).unwrap();
+    assert_eq!(b.status, BountyStatus::Open);
+    assert_eq!(b.reproduced_votes, 0);
+    // 10 USDC bond split between r1 and r2
+    assert_eq!(h.token.balance(&h.r1), 5_0000000);
+    assert_eq!(h.token.balance(&h.r2), 5_0000000);
+    // Original sponsor escrow remains intact
+    assert_eq!(h.token.balance(&h.escrow.address), 120_0000000);
+}
+
+#[test]
+fn test_guards_conflict_double_vote_cancel_expire() {
+    let h = setup();
+    let artifact = BytesN::from_array(&h.env, &[8u8; 32]);
+    let notes = BytesN::from_array(&h.env, &[9u8; 32]);
+
+    let b1 = h.escrow.create_bounty(
+        &h.sponsor,
+        &String::from_str(&h.env, "Cancelable Bounty"),
+        &artifact,
+        &String::from_str(&h.env, "ipfs://r1"),
+        &symbol_short!("CS_SYS"),
+        &50_0000000,
+        &10_0000000,
+        &2u32,
+        &(1_000_000 + 10 * 86_400),
+    );
+    h.escrow.cancel_bounty(&h.sponsor, &b1);
+    assert_eq!(h.escrow.get_bounty(&b1).unwrap().status, BountyStatus::Cancelled);
+    assert_eq!(h.token.balance(&h.sponsor), 1_000_0000000);
+
+    let b2 = h.escrow.create_bounty(
+        &h.sponsor,
+        &String::from_str(&h.env, "Guard Check Bounty"),
+        &artifact,
+        &String::from_str(&h.env, "ipfs://r2"),
+        &symbol_short!("CS_SYS"),
+        &50_0000000,
+        &10_0000000,
+        &2u32,
+        &(1_000_000 + 20 * 86_400),
+    );
+    // Self-claim forbidden
+    assert_eq!(
+        h.escrow.try_claim_bounty(&h.sponsor, &b2),
+        Err(Ok(EscrowError::SelfClaimForbidden))
+    );
+    h.escrow.claim_bounty(&h.claimant, &b2);
+    h.escrow.submit_replication(
+        &h.claimant,
+        &b2,
+        &artifact,
+        &String::from_str(&h.env, "ipfs://rep"),
+    );
+
+    // Double vote forbidden
+    h.escrow
+        .cast_verdict(&h.r1, &b2, &VerdictOutcome::Reproduced, &notes);
+    assert_eq!(
+        h.escrow
+            .try_cast_verdict(&h.r1, &b2, &VerdictOutcome::Reproduced, &notes),
+        Err(Ok(EscrowError::AlreadyVoted))
+    );
+
+    // Advance past 5-day review window without quorum -> expire returns bond + sponsor refund
+    h.env.ledger().set_timestamp(1_000_000 + 5 * 86_400 + 1);
+    h.escrow.expire_bounty(&h.admin, &b2);
+    assert_eq!(h.escrow.get_bounty(&b2).unwrap().status, BountyStatus::Expired);
+    assert_eq!(h.token.balance(&h.escrow.address), 0);
+}

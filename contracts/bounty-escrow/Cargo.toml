@@ -10,9 +10,9 @@ doctest = false
 
 [dependencies]
 soroban-sdk = { workspace = true }
-reviewer-registry = { path = "../reviewer-registry" }
-replication-registry = { path = "../replication-registry" }
 
 [dev-dependencies]
 soroban-sdk = { workspace = true, features = ["testutils"] }
+reviewer-registry = { path = "../reviewer-registry" }
+replication-registry = { path = "../replication-registry" }
 test-faucet = { path = "../test-faucet" }
