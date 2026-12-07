@@ -5,12 +5,12 @@
   <img src="https://img.shields.io/badge/soroban--sdk-30.0.0-blue" alt="soroban-sdk 30.0.0" />
   <img src="https://img.shields.io/badge/rust-1.99-orange" alt="rust 1.99" />
   <img src="https://img.shields.io/badge/license-Apache--2.0-green" alt="Apache 2.0" />
-  <img src="https://img.shields.io/badge/tests-39%20passing-brightgreen" alt="39 tests passing" />
+  <img src="https://img.shields.io/badge/tests-42%20passing-brightgreen" alt="42 tests passing" />
 </p>
 
 # LabQuorum — Contracts | [Documentation](https://labquorum.github.io/labquorum-web/)
 
-> **Live on Stellar Testnet (v0.6.0, upgradeable in place):** [BountyEscrow](https://stellar.expert/explorer/testnet/contract/CDDPEMFUP3QHVC4BIDU4MUOYDBNVWFWB3WXXKZVL4TCW7DILOIE46M5F) · [ReviewerRegistry](https://stellar.expert/explorer/testnet/contract/CC4DB2LV2Q3NDIGS5H2TELJUCEJX7BFU6R7YHTLUXWTGEBIZEKKOP5U3) · [ReplicationRegistry](https://stellar.expert/explorer/testnet/contract/CC65YGOBLMTOFTGAHXGYYCQ2JHA2QOFNAD6SELHPTBYHVXRLYPVHNYT2) · [TestFaucet](https://stellar.expert/explorer/testnet/contract/CBTREP3ED7UVH2FT74QFOYC6I6LRZGECCTJFX3XRJZGUIVTPAGOPDAZR) · [Seeded Settlement TX](https://stellar.expert/explorer/testnet/tx/bc584de0c5e297c0d3a01237ec782b41c35f1a0df4f126fedf53b74db8d8304d)
+> **Live on Stellar Testnet (v0.7.0, upgraded in place from v0.6.0):** [BountyEscrow](https://stellar.expert/explorer/testnet/contract/CDDPEMFUP3QHVC4BIDU4MUOYDBNVWFWB3WXXKZVL4TCW7DILOIE46M5F) · [ReviewerRegistry](https://stellar.expert/explorer/testnet/contract/CC4DB2LV2Q3NDIGS5H2TELJUCEJX7BFU6R7YHTLUXWTGEBIZEKKOP5U3) · [ReplicationRegistry](https://stellar.expert/explorer/testnet/contract/CC65YGOBLMTOFTGAHXGYYCQ2JHA2QOFNAD6SELHPTBYHVXRLYPVHNYT2) · [TestFaucet](https://stellar.expert/explorer/testnet/contract/CBTREP3ED7UVH2FT74QFOYC6I6LRZGECCTJFX3XRJZGUIVTPAGOPDAZR) · [Seeded Settlement TX](https://stellar.expert/explorer/testnet/tx/bc584de0c5e297c0d3a01237ec782b41c35f1a0df4f126fedf53b74db8d8304d)
 
 Soroban smart contracts for **LabQuorum**, an open-science and curriculum replication bounty protocol on Stellar.
 
@@ -46,6 +46,12 @@ From v0.6.0 every contract exposes an admin-only `upgrade(new_wasm_hash)` and a 
 ./scripts/upgrade-testnet.sh                       # all four contracts
 ./scripts/upgrade-testnet.sh replication_registry  # or just one
 ```
+
+v0.7.0 shipped this way: all four contracts were upgraded in place on Testnet and `./scripts/verify-testnet.sh` confirmed the seeded bounties, certificate and challenge survived.
+
+### Challenge bonds (v0.7.0)
+
+The admin can require challengers to lock a bond with `set_challenge_bond(token, amount)` (`0` disables it). The bond is snapshotted per challenge when it opens. When the challenge is resolved, the bond is **refunded** if it is upheld and **paid to the certificate's replicator** if it is rejected, and `challenge_bond_settled` records the payout. Testnet requires 5 test USDC per challenge; a rejected bonded challenge paid the replicator in [this transaction](https://stellar.expert/explorer/testnet/tx/9ea8f6be1efeeabd65f9ff78055b843d68f71b5c15c36de0b8455d09e0cfa01e).
 
 ## Related Repositories
 

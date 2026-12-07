@@ -231,7 +231,7 @@ dependencies = [
 
 [[package]]
 name = "bounty-escrow"
-version = "0.6.0"
+version = "0.7.0"
 dependencies = [
  "replication-registry",
  "reviewer-registry",
@@ -1426,7 +1426,7 @@ dependencies = [
 
 [[package]]
 name = "replication-registry"
-version = "0.6.0"
+version = "0.7.0"
 dependencies = [
  "reviewer-registry",
  "soroban-sdk",
@@ -1434,7 +1434,7 @@ dependencies = [
 
 [[package]]
 name = "reviewer-registry"
-version = "0.6.0"
+version = "0.7.0"
 dependencies = [
  "soroban-sdk",
 ]
@@ -1984,7 +1984,7 @@ dependencies = [
 
 [[package]]
 name = "test-faucet"
-version = "0.6.0"
+version = "0.7.0"
 dependencies = [
  "soroban-sdk",
 ]

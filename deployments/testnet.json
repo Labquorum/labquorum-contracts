@@ -1,5 +1,5 @@
 {
-  "version": "0.6.0",
+  "version": "0.7.0",
   "deployedAt": "2026-12-07",
   "network": "Test SDF Network ; September 2015",
   "rpcUrl": "https://soroban-testnet.stellar.org",
@@ -19,6 +19,15 @@
     "bountyId2Status": "Open",
     "challengeId1Status": "Rejected",
     "challengeOpenTx": "a18b506e4e840064c357a28b0f1b3687e9df7acb4ca26ec7452abd609cedcd7c",
-    "challengeResolveTx": "7105253c02ca063db1fe6c6e7281da4367962180bd597de57af8233bb1967b53"
+    "challengeResolveTx": "7105253c02ca063db1fe6c6e7281da4367962180bd597de57af8233bb1967b53",
+    "challengeId2Status": "Rejected",
+    "bondedChallengeOpenTx": "5cb2c93477b0954bcb75ac1a76fdb378fa4f5822032c94392eb4a70047744a14",
+    "bondedChallengeResolveTx": "9ea8f6be1efeeabd65f9ff78055b843d68f71b5c15c36de0b8455d09e0cfa01e"
+  },
+  "upgradedAt": "2026-12-07",
+  "challengeBond": {
+    "token": "CBTREP3ED7UVH2FT74QFOYC6I6LRZGECCTJFX3XRJZGUIVTPAGOPDAZR",
+    "amount": 50000000,
+    "setTx": "bb34329344079100206ac8cdca74196c64d0809d90c7fbef8ed8db4e45d13944"
   }
 }

@@ -202,3 +202,86 @@ fn test_domain_steward_can_resolve_only_own_domain() {
     s.client.resolve_challenge(&biomed_steward, &cid, &true);
     assert!(s.client.get_certificate(&1u64).unwrap().disputed);
 }
+
+fn setup_bond<'a>(s: &Setup<'a>, amount: i128) -> (soroban_sdk::token::TokenClient<'a>, Address) {
+    let issuer = Address::generate(&s.env);
+    let sac = s.env.register_stellar_asset_contract_v2(issuer);
+    let token = soroban_sdk::token::TokenClient::new(&s.env, &sac.address());
+    let challenger = Address::generate(&s.env);
+    soroban_sdk::token::StellarAssetClient::new(&s.env, &sac.address()).mint(&challenger, &100);
+    s.client.set_challenge_bond(&sac.address(), &amount);
+    (token, challenger)
+}
+
+#[test]
+fn test_rejected_challenge_pays_bond_to_replicator() {
+    let s = setup();
+    let (token, challenger) = setup_bond(&s, 40);
+    let bond = s.client.get_challenge_bond().unwrap();
+    assert_eq!(bond.amount, 40);
+
+    let (hash, uri) = evidence(&s.env);
+    let id = s.client.open_challenge(&challenger, &1u64, &hash, &uri);
+    assert_eq!(token.balance(&challenger), 60);
+    assert_eq!(token.balance(&s.client.address), 40);
+    assert_eq!(s.client.get_challenge_bond_held(&id).unwrap().amount, 40);
+
+    // Raising the bond later does not change what an open challenge locked.
+    s.client.set_challenge_bond(&token.address, &70);
+
+    s.client.resolve_challenge(&s.admin, &id, &false);
+    assert_eq!(token.balance(&s.replicator), 40);
+    assert_eq!(token.balance(&s.client.address), 0);
+    assert!(s.client.get_challenge_bond_held(&id).is_none());
+    assert!(!s.client.get_certificate(&1u64).unwrap().disputed);
+}
+
+#[test]
+fn test_upheld_challenge_refunds_bond() {
+    let s = setup();
+    let (token, challenger) = setup_bond(&s, 25);
+    let (hash, uri) = evidence(&s.env);
+    let id = s.client.open_challenge(&challenger, &1u64, &hash, &uri);
+    assert_eq!(token.balance(&challenger), 75);
+
+    s.client.resolve_challenge(&s.admin, &id, &true);
+    assert_eq!(token.balance(&challenger), 100);
+    assert_eq!(token.balance(&s.replicator), 0);
+    assert!(s.client.get_certificate(&1u64).unwrap().disputed);
+}
+
+#[test]
+fn test_challenge_bond_config_guards() {
+    let s = setup();
+    let (token, challenger) = setup_bond(&s, 500);
+
+    // Challenger cannot afford the bond: the whole call reverts and nothing is recorded.
+    let (hash, uri) = evidence(&s.env);
+    assert!(
+        s.client
+            .try_open_challenge(&challenger, &1u64, &hash, &uri)
+            .is_err()
+    );
+    assert_eq!(s.client.challenge_count(), 0);
+    assert!(s.client.get_open_challenge(&1u64).is_none());
+
+    assert_eq!(
+        s.client.try_set_challenge_bond(&token.address, &-1),
+        Err(Ok(RepRegistryError::InvalidBond))
+    );
+
+    // Clearing the bond makes challenges free again.
+    s.client.set_challenge_bond(&token.address, &0);
+    assert!(s.client.get_challenge_bond().is_none());
+    let id = s.client.open_challenge(&challenger, &1u64, &hash, &uri);
+    assert!(s.client.get_challenge_bond_held(&id).is_none());
+    assert_eq!(token.balance(&challenger), 100);
+
+    // Only the admin can change the bond.
+    s.env.set_auths(&[]);
+    assert!(
+        s.client
+            .try_set_challenge_bond(&token.address, &10)
+            .is_err()
+    );
+}

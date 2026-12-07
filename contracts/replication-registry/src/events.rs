@@ -35,6 +35,8 @@ pub struct ChallengeOpened {
     pub challenger: Address,
     pub evidence_hash: BytesN<32>,
     pub evidence_uri: String,
+    /// Bond locked by the challenger (0 when no bond is configured).
+    pub bond_amount: i128,
 }
 
 /// Emitted when the admin or the certificate domain's steward resolves a challenge.
@@ -54,4 +56,26 @@ pub struct ChallengeResolved {
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct ContractUpgraded {
     pub new_wasm_hash: BytesN<32>,
+}
+
+/// Emitted when a resolved challenge's bond is paid out: refunded to the challenger if upheld,
+/// or paid to the certificate's replicator if rejected.
+#[contractevent]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct ChallengeBondSettled {
+    #[topic]
+    pub challenge_id: u64,
+    #[topic]
+    pub cert_id: u64,
+    pub recipient: Address,
+    pub amount: i128,
+    pub refunded: bool,
+}
+
+/// Emitted when the admin sets or clears the challenge bond.
+#[contractevent]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct ChallengeBondUpdated {
+    pub token: Address,
+    pub amount: i128,
 }

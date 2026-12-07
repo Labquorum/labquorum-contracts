@@ -10,6 +10,22 @@ pub const CHALLENGE_WINDOW_SECS: u64 = 2_592_000;
 /// Maximum byte length of a challenge evidence URI.
 pub const MAX_EVIDENCE_URI_LEN: u32 = 256;
 
+/// Bond a challenger must lock to open a challenge. Stored once by the admin.
+#[contracttype]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct ChallengeBondConfig {
+    pub token: Address,
+    pub amount: i128,
+}
+
+/// Bond locked by one challenge, snapshotted at open so later config changes do not affect it.
+#[contracttype]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct ChallengeBond {
+    pub token: Address,
+    pub amount: i128,
+}
+
 #[contracttype]
 #[derive(Copy, Clone, Debug, Eq, PartialEq)]
 pub enum VerdictOutcome {
@@ -73,4 +89,6 @@ pub enum DataKey {
     Challenge(u64),
     CertChallenges(u64),
     OpenChallenge(u64),
+    ChallengeBondConfig,
+    ChallengeBond(u64),
 }

@@ -77,6 +77,13 @@ stellar contract invoke --id "$BOUNTY_ESCROW_ID" --source "$IDENTITY" --network 
   --replication_registry "$REPLICATION_REGISTRY_ID" \
   --treasury "$DEPLOYER_ADDR"
 
+CHALLENGE_BOND="${CHALLENGE_BOND:-50000000}"
+if [ "$CHALLENGE_BOND" != "0" ]; then
+  echo "Setting challenge bond to $CHALLENGE_BOND stroops of test USDC..."
+  stellar contract invoke --id "$REPLICATION_REGISTRY_ID" --source "$IDENTITY" --network "$NETWORK" -- \
+    set_challenge_bond --token "$TEST_FAUCET_ID" --amount "$CHALLENGE_BOND"
+fi
+
 echo ""
 echo "=== LABQUORUM TESTNET DEPLOYMENT COMPLETE ==="
 echo "REVIEWER_REGISTRY_CONTRACT_ID=$REVIEWER_REGISTRY_ID"

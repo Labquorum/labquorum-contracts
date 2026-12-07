@@ -10,17 +10,19 @@ mod test;
 mod test_challenge;
 
 use soroban_sdk::{
-    Address, BytesN, Env, String, Symbol, Vec, contract, contractclient, contractimpl,
+    Address, BytesN, Env, String, Symbol, Vec, contract, contractclient, contractimpl, token,
 };
 
 use crate::errors::RepRegistryError;
 use crate::events::{
-    CertificateDisputed, CertificateMinted, ChallengeOpened, ChallengeResolved, ContractUpgraded,
+    CertificateDisputed, CertificateMinted, ChallengeBondSettled, ChallengeBondUpdated,
+    ChallengeOpened, ChallengeResolved, ContractUpgraded,
 };
 use crate::types::{
-    CHALLENGE_WINDOW_SECS, CertificateChallenge, ChallengeStatus, DataKey, INSTANCE_BUMP_AMOUNT,
-    INSTANCE_LIFETIME_THRESHOLD, MAX_EVIDENCE_URI_LEN, PERSISTENT_BUMP_AMOUNT,
-    PERSISTENT_LIFETIME_THRESHOLD, ReplicationCertificate, VerdictOutcome,
+    CHALLENGE_WINDOW_SECS, CertificateChallenge, ChallengeBond, ChallengeBondConfig,
+    ChallengeStatus, DataKey, INSTANCE_BUMP_AMOUNT, INSTANCE_LIFETIME_THRESHOLD,
+    MAX_EVIDENCE_URI_LEN, PERSISTENT_BUMP_AMOUNT, PERSISTENT_LIFETIME_THRESHOLD,
+    ReplicationCertificate, VerdictOutcome,
 };
 
 /// Minimal view of `reviewer_registry` used to authorize domain stewards.
@@ -309,10 +311,55 @@ impl ReplicationRegistry {
         env.storage().instance().get(&DataKey::ReviewerRegistry)
     }
 
+    /// Sets the bond a challenger must lock to open a challenge. An `amount` of 0 removes the bond.
+    ///
+    /// The bond is refunded if the challenge is upheld and paid to the certificate's replicator if
+    /// it is rejected, so frivolous challenges cost the challenger and compensate the replicator.
+    pub fn set_challenge_bond(
+        env: &Env,
+        token: Address,
+        amount: i128,
+    ) -> Result<(), RepRegistryError> {
+        let admin = read_admin(env)?;
+        admin.require_auth();
+        if amount < 0 {
+            return Err(RepRegistryError::InvalidBond);
+        }
+        if amount == 0 {
+            env.storage()
+                .instance()
+                .remove(&DataKey::ChallengeBondConfig);
+        } else {
+            env.storage().instance().set(
+                &DataKey::ChallengeBondConfig,
+                &ChallengeBondConfig {
+                    token: token.clone(),
+                    amount,
+                },
+            );
+        }
+        extend_instance(env);
+        ChallengeBondUpdated { token, amount }.publish(env);
+        Ok(())
+    }
+
+    /// Returns the current challenge bond, if one is configured.
+    pub fn get_challenge_bond(env: &Env) -> Option<ChallengeBondConfig> {
+        env.storage().instance().get(&DataKey::ChallengeBondConfig)
+    }
+
+    /// Returns the bond still locked by an open challenge, if any.
+    pub fn get_challenge_bond_held(env: &Env, challenge_id: u64) -> Option<ChallengeBond> {
+        env.storage()
+            .persistent()
+            .get(&DataKey::ChallengeBond(challenge_id))
+    }
+
     /// Opens a public challenge against `cert_id` with a SHA-256 evidence commitment and URI.
     ///
     /// Allowed within [`CHALLENGE_WINDOW_SECS`] of issuance, by anyone except the certificate's
     /// replicator, while no other challenge is open and the certificate is not already disputed.
+    /// When a challenge bond is configured, the challenger must authorize transferring it here.
     pub fn open_challenge(
         env: &Env,
         challenger: Address,
@@ -360,6 +407,25 @@ impl ReplicationRegistry {
         };
         write_challenge(env, &challenge);
 
+        let mut bond_amount: i128 = 0;
+        if let Some(cfg) = Self::get_challenge_bond(env) {
+            token::Client::new(env, &cfg.token).transfer(
+                &challenger,
+                env.current_contract_address(),
+                &cfg.amount,
+            );
+            bond_amount = cfg.amount;
+            let bond_key = DataKey::ChallengeBond(challenge_id);
+            env.storage().persistent().set(
+                &bond_key,
+                &ChallengeBond {
+                    token: cfg.token,
+                    amount: cfg.amount,
+                },
+            );
+            extend_persistent(env, &bond_key);
+        }
+
         env.storage().persistent().set(&open_key, &challenge_id);
         extend_persistent(env, &open_key);
 
@@ -380,6 +446,7 @@ impl ReplicationRegistry {
             challenger,
             evidence_hash,
             evidence_uri,
+            bond_amount,
         }
         .publish(env);
 
@@ -437,6 +504,33 @@ impl ReplicationRegistry {
             upheld,
         }
         .publish(env);
+
+        let bond_key = DataKey::ChallengeBond(challenge_id);
+        if let Some(bond) = env
+            .storage()
+            .persistent()
+            .get::<DataKey, ChallengeBond>(&bond_key)
+        {
+            env.storage().persistent().remove(&bond_key);
+            let recipient = if upheld {
+                challenge.challenger.clone()
+            } else {
+                cert.replicator.clone()
+            };
+            token::Client::new(env, &bond.token).transfer(
+                &env.current_contract_address(),
+                &recipient,
+                &bond.amount,
+            );
+            ChallengeBondSettled {
+                challenge_id,
+                cert_id: challenge.cert_id,
+                recipient,
+                amount: bond.amount,
+                refunded: upheld,
+            }
+            .publish(env);
+        }
         Ok(())
     }
 
