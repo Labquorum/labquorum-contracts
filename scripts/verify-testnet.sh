@@ -3,11 +3,40 @@ set -euo pipefail
 
 NETWORK="${STELLAR_NETWORK:-testnet}"
 SOURCE_KEY="${STELLAR_IDENTITY:-labquorum-deployer}"
+MANIFEST="${MANIFEST:-deployments/testnet.json}"
 
-REVIEWER_REGISTRY_ID="${REVIEWER_REGISTRY_CONTRACT_ID:-CC4DB2LV2Q3NDIGS5H2TELJUCEJX7BFU6R7YHTLUXWTGEBIZEKKOP5U3}"
-REPLICATION_REGISTRY_ID="${REPLICATION_REGISTRY_CONTRACT_ID:-CC65YGOBLMTOFTGAHXGYYCQ2JHA2QOFNAD6SELHPTBYHVXRLYPVHNYT2}"
-BOUNTY_ESCROW_ID="${BOUNTY_ESCROW_CONTRACT_ID:-CDDPEMFUP3QHVC4BIDU4MUOYDBNVWFWB3WXXKZVL4TCW7DILOIE46M5F}"
+# Load deployment IDs from manifest
+REVIEWER_REGISTRY_ID="$(python3 -c "import json,sys; print(json.load(open(sys.argv[1]))['contracts']['reviewerRegistry'])" "$MANIFEST")"
+REPLICATION_REGISTRY_ID="$(python3 -c "import json,sys; print(json.load(open(sys.argv[1]))['contracts']['replicationRegistry'])" "$MANIFEST")"
+BOUNTY_ESCROW_ID="$(python3 -c "import json,sys; print(json.load(open(sys.argv[1]))['contracts']['bountyEscrow'])" "$MANIFEST")"
+TEST_FAUCET_ID="$(python3 -c "import json,sys; print(json.load(open(sys.argv[1]))['contracts']['testFaucet'])" "$MANIFEST")"
 
+EXPECTED_VERSION="$(python3 -c "import json,sys; print(json.load(open(sys.argv[1]))['version'])" "$MANIFEST")"
+
+check_version() {
+  local name="$1"
+  local id="$2"
+  echo "Checking $name version..."
+  local version
+  version=$(stellar contract invoke --id "$id" --source "$SOURCE_KEY" --network "$NETWORK" --send=no -- version | tr -d '"')
+  echo "  $name: $version"
+  if [ "$version" != "$EXPECTED_VERSION" ]; then
+    echo "ERROR: $name version mismatch (expected $EXPECTED_VERSION, got $version)" >&2
+    exit 1
+  fi
+}
+
+# 1. Verify versions
+check_version "reviewer_registry" "$REVIEWER_REGISTRY_ID"
+check_version "replication_registry" "$REPLICATION_REGISTRY_ID"
+check_version "bounty_escrow" "$BOUNTY_ESCROW_ID"
+check_version "test_faucet" "$TEST_FAUCET_ID"
+
+# 2. Check challenge bond
+echo "Checking replication_registry.get_challenge_bond..."
+stellar contract invoke --id "$REPLICATION_REGISTRY_ID" --source "$SOURCE_KEY" --network "$NETWORK" --send=no -- get_challenge_bond
+
+# 3. Existing functional checks
 echo "Checking reviewer_registry.reviewer_count..."
 stellar contract invoke --id "$REVIEWER_REGISTRY_ID" --source "$SOURCE_KEY" --network "$NETWORK" --send=no -- reviewer_count
 
@@ -20,4 +49,4 @@ stellar contract invoke --id "$BOUNTY_ESCROW_ID" --source "$SOURCE_KEY" --networ
 echo "Fetching seeded Certificate #1..."
 stellar contract invoke --id "$REPLICATION_REGISTRY_ID" --source "$SOURCE_KEY" --network "$NETWORK" --send=no -- get_certificate --cert_id 1
 
-echo "All Testnet read checks passed."
+echo "All Testnet read checks passed (versions and functional state verified)."
