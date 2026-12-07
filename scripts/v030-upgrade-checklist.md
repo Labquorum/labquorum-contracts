@@ -140,3 +140,28 @@ Update `deployments/testnet.json`, `README.md`, `labquorum-indexer/.env.example`
      --send=no -- \
      get_committers --bounty_id <BOUNTY_ID>
    ```
+
+7. **v0.5.0 Certificate Challenges (`open_challenge` -> `resolve_challenge`)**:
+
+   `deploy-testnet.sh` binds `replication_registry.set_reviewer_registry` so domain stewards can rule on challenges.
+
+   ```bash
+   stellar contract invoke \
+     --id "$REPLICATION_REGISTRY_CONTRACT_ID" \
+     --source labquorum-reviewer-1 \
+     --network "${STELLAR_NETWORK:-testnet}" -- \
+     open_challenge \
+     --challenger "$(stellar keys address labquorum-reviewer-1)" \
+     --cert_id 1 \
+     --evidence_hash <64_HEX_SHA256> \
+     --evidence_uri <EVIDENCE_URI>
+
+   stellar contract invoke \
+     --id "$REPLICATION_REGISTRY_CONTRACT_ID" \
+     --source "${STELLAR_IDENTITY:-labquorum-deployer}" \
+     --network "${STELLAR_NETWORK:-testnet}" -- \
+     resolve_challenge \
+     --resolver "$(stellar keys address "${STELLAR_IDENTITY:-labquorum-deployer}")" \
+     --challenge_id 1 \
+     --upheld false
+   ```

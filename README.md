@@ -10,7 +10,7 @@
 
 # LabQuorum — Contracts | [Documentation](https://labquorum.github.io/labquorum-web/)
 
-> **Live on Stellar Testnet (v0.4.0):** [BountyEscrow](https://stellar.expert/explorer/testnet/contract/CC6NKALATRV6SQKC57JPBLIH2OZSY6YZ63X3BJJWPNVJCXE27FQJ3R3S) · [ReviewerRegistry](https://stellar.expert/explorer/testnet/contract/CCMLTSBQC7VM5HSCSBBWTXAKGTW6O4PVYLIZCUTOQF3QF2C32PRTG2OY) · [ReplicationRegistry](https://stellar.expert/explorer/testnet/contract/CBU7WG3JMWI2FZCAMULLCVINWCKJC2KV4ANKNFY3MPVRFJZTPABNJXRR) · [TestFaucet](https://stellar.expert/explorer/testnet/contract/CCNQRNGWP7H3KSYOLVPEMOITD6BAC3SKVGJWF3UVW4RLL5WPSZ7Q2W3X) · [Seeded Settlement TX](https://stellar.expert/explorer/testnet/tx/23cd89c8115d4636a9344f185896369d7c90117499b89aca7c1afc68b9985a11)
+> **Live on Stellar Testnet (v0.5.0):** [BountyEscrow](https://stellar.expert/explorer/testnet/contract/CD2WQTZ7J5A6NP4PHKCO3OC7BDFFHXMT537XJRWB7M2LP3OLCRAVR6ZZ) · [ReviewerRegistry](https://stellar.expert/explorer/testnet/contract/CCW35QEFNFZPGA2LY4J5DJWEN2TSSS5CEXFD7ETS5GHXUX7C6OCUCBFC) · [ReplicationRegistry](https://stellar.expert/explorer/testnet/contract/CDXVFILDZK4NHW2HPX62YOSYUQVQNXOIFZHRJIUMEFWGA2LHRT5N4JWC) · [TestFaucet](https://stellar.expert/explorer/testnet/contract/CDI27GKE6V2BARDWUURG7L3S4HDAR4L2EDHHTXC2FGQUCSUTHCALFFNQ) · [Seeded Settlement TX](https://stellar.expert/explorer/testnet/tx/aede308010eca49048b295c414208fff401d6cc7efb67a9926d20fa296af30ef)
 
 Soroban smart contracts for **LabQuorum**, an open-science and curriculum replication bounty protocol on Stellar.
 
@@ -22,10 +22,10 @@ University departments, research labs, and open-courseware authors lock USDC bou
 
 | Contract | Role | Testnet Contract ID | Explorer |
 |---|---|---|---|
-| `reviewer_registry` | Accredited domain reviewers, stewards & params | `CCMLTSBQC7VM5HSCSBBWTXAKGTW6O4PVYLIZCUTOQF3QF2C32PRTG2OY` | [View](https://stellar.expert/explorer/testnet/contract/CCMLTSBQC7VM5HSCSBBWTXAKGTW6O4PVYLIZCUTOQF3QF2C32PRTG2OY) |
-| `replication_registry` | Immutable replication certificates indexed by SHA-256 | `CBU7WG3JMWI2FZCAMULLCVINWCKJC2KV4ANKNFY3MPVRFJZTPABNJXRR` | [View](https://stellar.expert/explorer/testnet/contract/CBU7WG3JMWI2FZCAMULLCVINWCKJC2KV4ANKNFY3MPVRFJZTPABNJXRR) |
-| `bounty_escrow` | USDC escrow, claim bonds, M-of-N quorum settlement | `CC6NKALATRV6SQKC57JPBLIH2OZSY6YZ63X3BJJWPNVJCXE27FQJ3R3S` | [View](https://stellar.expert/explorer/testnet/contract/CC6NKALATRV6SQKC57JPBLIH2OZSY6YZ63X3BJJWPNVJCXE27FQJ3R3S) |
-| `test_faucet` | SEP-41 test USDC with 100 USDC / 24h faucet drip | `CCNQRNGWP7H3KSYOLVPEMOITD6BAC3SKVGJWF3UVW4RLL5WPSZ7Q2W3X` | [View](https://stellar.expert/explorer/testnet/contract/CCNQRNGWP7H3KSYOLVPEMOITD6BAC3SKVGJWF3UVW4RLL5WPSZ7Q2W3X) |
+| `reviewer_registry` | Accredited domain reviewers, stewards & params | `CCW35QEFNFZPGA2LY4J5DJWEN2TSSS5CEXFD7ETS5GHXUX7C6OCUCBFC` | [View](https://stellar.expert/explorer/testnet/contract/CCW35QEFNFZPGA2LY4J5DJWEN2TSSS5CEXFD7ETS5GHXUX7C6OCUCBFC) |
+| `replication_registry` | Immutable replication certificates indexed by SHA-256 | `CDXVFILDZK4NHW2HPX62YOSYUQVQNXOIFZHRJIUMEFWGA2LHRT5N4JWC` | [View](https://stellar.expert/explorer/testnet/contract/CDXVFILDZK4NHW2HPX62YOSYUQVQNXOIFZHRJIUMEFWGA2LHRT5N4JWC) |
+| `bounty_escrow` | USDC escrow, claim bonds, M-of-N quorum settlement | `CD2WQTZ7J5A6NP4PHKCO3OC7BDFFHXMT537XJRWB7M2LP3OLCRAVR6ZZ` | [View](https://stellar.expert/explorer/testnet/contract/CD2WQTZ7J5A6NP4PHKCO3OC7BDFFHXMT537XJRWB7M2LP3OLCRAVR6ZZ) |
+| `test_faucet` | SEP-41 test USDC with 100 USDC / 24h faucet drip | `CDI27GKE6V2BARDWUURG7L3S4HDAR4L2EDHHTXC2FGQUCSUTHCALFFNQ` | [View](https://stellar.expert/explorer/testnet/contract/CDI27GKE6V2BARDWUURG7L3S4HDAR4L2EDHHTXC2FGQUCSUTHCALFFNQ) |
 
 ## Quick Start
 
