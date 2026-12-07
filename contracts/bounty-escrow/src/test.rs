@@ -1066,3 +1066,30 @@ fn test_get_committers_tracks_unrevealed_only() {
     assert_eq!(remaining.len(), 1);
     assert_eq!(remaining.get(0).unwrap(), h.r2);
 }
+
+#[test]
+fn test_version_and_upgrade_requires_admin() {
+    use soroban_sdk::testutils::Address as _;
+    let env = soroban_sdk::Env::default();
+    env.mock_all_auths();
+    let id = env.register(crate::BountyEscrow, ());
+    let client = crate::BountyEscrowClient::new(&env, &id);
+    let admin = soroban_sdk::Address::generate(&env);
+    client.initialize(
+        &admin,
+        &soroban_sdk::Address::generate(&env),
+        &soroban_sdk::Address::generate(&env),
+        &soroban_sdk::Address::generate(&env),
+        &admin,
+    );
+
+    assert_eq!(
+        client.version(),
+        soroban_sdk::String::from_str(&env, env!("CARGO_PKG_VERSION"))
+    );
+
+    // With no authorizations mocked, a non-admin upgrade attempt is rejected.
+    env.set_auths(&[]);
+    let hash = soroban_sdk::BytesN::from_array(&env, &[7u8; 32]);
+    assert!(client.try_upgrade(&hash).is_err());
+}

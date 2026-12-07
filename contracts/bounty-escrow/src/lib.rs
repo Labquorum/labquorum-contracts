@@ -14,8 +14,8 @@ use soroban_sdk::{
 use crate::errors::EscrowError;
 use crate::events::{
     BountyCancelled, BountyClaimed, BountyCreated, BountyDeadlineExtended, BountyExpired,
-    BountyFinalized, BountyPoolToppedUp, BountyToppedUp, ClaimSlashed, ReplicationSubmitted,
-    SubmissionRejected, TreasuryUpdated, VerdictCast, VerdictCommitted,
+    BountyFinalized, BountyPoolToppedUp, BountyToppedUp, ClaimSlashed, ContractUpgraded,
+    ReplicationSubmitted, SubmissionRejected, TreasuryUpdated, VerdictCast, VerdictCommitted,
 };
 use crate::types::{
     BPS_DENOMINATOR, Bounty, BountyStatus, DataKey, EscrowConfig, INSTANCE_BUMP_AMOUNT,
@@ -585,6 +585,23 @@ impl BountyEscrow {
         env.storage().instance().remove(&DataKey::PendingAdmin);
         extend_instance(env);
         Ok(())
+    }
+
+    /// Upgrades this contract's code in place to an already-uploaded WASM `new_wasm_hash`.
+    ///
+    /// Storage and the contract ID are preserved. Admin only.
+    pub fn upgrade(env: &Env, new_wasm_hash: BytesN<32>) -> Result<(), EscrowError> {
+        let admin: Address = read_config(env)?.admin;
+        admin.require_auth();
+        env.deployer()
+            .update_current_contract(soroban_sdk::ContractExecutable::Wasm(new_wasm_hash.clone()));
+        ContractUpgraded { new_wasm_hash }.publish(env);
+        Ok(())
+    }
+
+    /// Returns the crate version this WASM was built from (e.g. `"0.6.0"`).
+    pub fn version(env: &Env) -> String {
+        String::from_str(env, env!("CARGO_PKG_VERSION"))
     }
 
     /// Updates the protocol treasury address that receives pool rounding dust.

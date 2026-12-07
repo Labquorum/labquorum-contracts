@@ -4,7 +4,8 @@
 mod test;
 
 use soroban_sdk::{
-    Address, Env, String, Vec, contract, contracterror, contractevent, contractimpl, contracttype,
+    Address, BytesN, Env, String, Vec, contract, contracterror, contractevent, contractimpl,
+    contracttype,
 };
 
 const INSTANCE_BUMP: u32 = 518_400;
@@ -65,6 +66,13 @@ pub struct Mint {
     pub amount: i128,
 }
 
+/// Emitted when the admin swaps this contract's WASM in place (contract ID is preserved).
+#[contractevent]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct ContractUpgraded {
+    pub new_wasm_hash: BytesN<32>,
+}
+
 #[contract]
 pub struct TestFaucetToken;
 
@@ -122,6 +130,27 @@ impl TestFaucetToken {
         env.storage().instance().set(&DataKey::Symbol, &symbol);
         ext_inst(env);
         Ok(())
+    }
+
+    /// Upgrades this contract's code in place to an already-uploaded WASM `new_wasm_hash`.
+    ///
+    /// Storage and the contract ID are preserved. Admin only.
+    pub fn upgrade(env: &Env, new_wasm_hash: BytesN<32>) -> Result<(), TokenError> {
+        let admin: Address = env
+            .storage()
+            .instance()
+            .get(&DataKey::Admin)
+            .ok_or(TokenError::NotInitialized)?;
+        admin.require_auth();
+        env.deployer()
+            .update_current_contract(soroban_sdk::ContractExecutable::Wasm(new_wasm_hash.clone()));
+        ContractUpgraded { new_wasm_hash }.publish(env);
+        Ok(())
+    }
+
+    /// Returns the crate version this WASM was built from (e.g. `"0.6.0"`).
+    pub fn version(env: &Env) -> String {
+        String::from_str(env, env!("CARGO_PKG_VERSION"))
     }
 
     /// Mints `amount` stroops to `to` under admin authorization.

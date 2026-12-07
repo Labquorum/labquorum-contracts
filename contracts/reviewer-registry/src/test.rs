@@ -334,3 +334,33 @@ fn test_steward_set_reviewer_status_and_batch_register() {
     client.set_reviewer_status_by_steward(&steward_cs, &r1, &true);
     assert!(client.is_active_reviewer(&r1, &symbol_short!("CS_SYS")));
 }
+
+#[test]
+fn test_version_and_upgrade_requires_admin() {
+    use soroban_sdk::testutils::Address as _;
+    let env = soroban_sdk::Env::default();
+    env.mock_all_auths();
+    let id = env.register(crate::ReviewerRegistry, ());
+    let client = crate::ReviewerRegistryClient::new(&env, &id);
+    let admin = soroban_sdk::Address::generate(&env);
+    client.initialize(
+        &admin,
+        &crate::types::ProtocolParams {
+            min_bond_bps: 1000,
+            min_bond_amount: 50_000_000,
+            default_quorum_k: 2,
+            claim_window_secs: 604_800,
+            review_window_secs: 432_000,
+        },
+    );
+
+    assert_eq!(
+        client.version(),
+        soroban_sdk::String::from_str(&env, env!("CARGO_PKG_VERSION"))
+    );
+
+    // With no authorizations mocked, a non-admin upgrade attempt is rejected.
+    env.set_auths(&[]);
+    let hash = soroban_sdk::BytesN::from_array(&env, &[7u8; 32]);
+    assert!(client.try_upgrade(&hash).is_err());
+}

@@ -5,7 +5,7 @@
   <img src="https://img.shields.io/badge/soroban--sdk-30.0.0-blue" alt="soroban-sdk 30.0.0" />
   <img src="https://img.shields.io/badge/rust-1.99-orange" alt="rust 1.99" />
   <img src="https://img.shields.io/badge/license-Apache--2.0-green" alt="Apache 2.0" />
-  <img src="https://img.shields.io/badge/tests-35%20passing-brightgreen" alt="35 tests passing" />
+  <img src="https://img.shields.io/badge/tests-39%20passing-brightgreen" alt="39 tests passing" />
 </p>
 
 # LabQuorum — Contracts | [Documentation](https://labquorum.github.io/labquorum-web/)
@@ -38,6 +38,13 @@ Deploy your own Testnet instance in dependency order:
 
 ```bash
 ./scripts/deploy-testnet.sh
+```
+
+From v0.6.0 every contract exposes an admin-only `upgrade(new_wasm_hash)` and a `version()` read, so new releases ship **in place** — contract IDs and on-chain state are preserved:
+
+```bash
+./scripts/upgrade-testnet.sh                       # all four contracts
+./scripts/upgrade-testnet.sh replication_registry  # or just one
 ```
 
 ## Related Repositories

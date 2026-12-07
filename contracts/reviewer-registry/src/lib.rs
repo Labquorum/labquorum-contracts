@@ -7,12 +7,14 @@ pub mod types;
 #[cfg(test)]
 mod test;
 
-use soroban_sdk::{Address, BytesN, Env, Symbol, Vec, contract, contractimpl, symbol_short};
+use soroban_sdk::{
+    Address, BytesN, Env, String, Symbol, Vec, contract, contractimpl, symbol_short,
+};
 
 use crate::errors::RegistryError;
 use crate::events::{
-    ParamsUpdated, RegistryInitialized, ReviewerAffiliationUpdated, ReviewerRegistered,
-    ReviewerStatusUpdated, StewardUpdated,
+    ContractUpgraded, ParamsUpdated, RegistryInitialized, ReviewerAffiliationUpdated,
+    ReviewerRegistered, ReviewerStatusUpdated, StewardUpdated,
 };
 use crate::types::{
     DataKey, INSTANCE_BUMP_AMOUNT, INSTANCE_LIFETIME_THRESHOLD, PERSISTENT_BUMP_AMOUNT,
@@ -193,6 +195,23 @@ impl ReviewerRegistry {
         env.storage().instance().remove(&DataKey::PendingAdmin);
         extend_instance(env);
         Ok(())
+    }
+
+    /// Upgrades this contract's code in place to an already-uploaded WASM `new_wasm_hash`.
+    ///
+    /// Storage and the contract ID are preserved. Admin only.
+    pub fn upgrade(env: &Env, new_wasm_hash: BytesN<32>) -> Result<(), RegistryError> {
+        let admin: Address = read_admin(env)?;
+        admin.require_auth();
+        env.deployer()
+            .update_current_contract(soroban_sdk::ContractExecutable::Wasm(new_wasm_hash.clone()));
+        ContractUpgraded { new_wasm_hash }.publish(env);
+        Ok(())
+    }
+
+    /// Returns the crate version this WASM was built from (e.g. `"0.6.0"`).
+    pub fn version(env: &Env) -> String {
+        String::from_str(env, env!("CARGO_PKG_VERSION"))
     }
 
     /// Binds the authorized `BountyEscrow` contract allowed to record verdict statistics.

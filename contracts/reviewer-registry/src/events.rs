@@ -52,3 +52,10 @@ pub struct ReviewerAffiliationUpdated {
     pub reviewer: Address,
     pub affiliation_hash: BytesN<32>,
 }
+
+/// Emitted when the admin swaps this contract's WASM in place (contract ID is preserved).
+#[contractevent]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct ContractUpgraded {
+    pub new_wasm_hash: BytesN<32>,
+}

@@ -182,3 +182,24 @@ fn test_nominate_and_accept_admin() {
     client.accept_admin();
     assert_eq!(client.get_admin(), next_admin);
 }
+
+#[test]
+fn test_version_and_upgrade_requires_admin() {
+    use soroban_sdk::testutils::Address as _;
+    let env = soroban_sdk::Env::default();
+    env.mock_all_auths();
+    let id = env.register(crate::ReplicationRegistry, ());
+    let client = crate::ReplicationRegistryClient::new(&env, &id);
+    let admin = soroban_sdk::Address::generate(&env);
+    client.initialize(&admin);
+
+    assert_eq!(
+        client.version(),
+        soroban_sdk::String::from_str(&env, env!("CARGO_PKG_VERSION"))
+    );
+
+    // With no authorizations mocked, a non-admin upgrade attempt is rejected.
+    env.set_auths(&[]);
+    let hash = soroban_sdk::BytesN::from_array(&env, &[7u8; 32]);
+    assert!(client.try_upgrade(&hash).is_err());
+}

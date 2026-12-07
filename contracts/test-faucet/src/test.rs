@@ -99,3 +99,29 @@ fn test_batch_mint_workshop_cohort_and_limits() {
         Err(Ok(TokenError::BatchTooLarge))
     );
 }
+
+#[test]
+fn test_version_and_upgrade_requires_admin() {
+    use soroban_sdk::testutils::Address as _;
+    let env = soroban_sdk::Env::default();
+    env.mock_all_auths();
+    let id = env.register(crate::TestFaucetToken, ());
+    let client = crate::TestFaucetTokenClient::new(&env, &id);
+    let admin = soroban_sdk::Address::generate(&env);
+    client.initialize(
+        &admin,
+        &7u32,
+        &soroban_sdk::String::from_str(&env, "USDC"),
+        &soroban_sdk::String::from_str(&env, "USDC"),
+    );
+
+    assert_eq!(
+        client.version(),
+        soroban_sdk::String::from_str(&env, env!("CARGO_PKG_VERSION"))
+    );
+
+    // With no authorizations mocked, a non-admin upgrade attempt is rejected.
+    env.set_auths(&[]);
+    let hash = soroban_sdk::BytesN::from_array(&env, &[7u8; 32]);
+    assert!(client.try_upgrade(&hash).is_err());
+}
