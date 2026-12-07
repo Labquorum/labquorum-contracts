@@ -42,6 +42,7 @@ fn read_admin(env: &Env) -> Result<Address, RepRegistryError> {
 
 #[contractimpl]
 impl ReplicationRegistry {
+    /// Initializes the certificate registry with the protocol `admin`.
     pub fn initialize(env: &Env, admin: Address) -> Result<(), RepRegistryError> {
         if env.storage().instance().has(&DataKey::Admin) {
             return Err(RepRegistryError::AlreadyInitialized);
@@ -49,6 +50,31 @@ impl ReplicationRegistry {
         admin.require_auth();
         env.storage().instance().set(&DataKey::Admin, &admin);
         env.storage().instance().set(&DataKey::CertCount, &0u64);
+        extend_instance(env);
+        Ok(())
+    }
+
+    /// Starts a two-step admin transfer by nominating a pending admin.
+    pub fn nominate_admin(env: &Env, new_admin: Address) -> Result<(), RepRegistryError> {
+        let admin = read_admin(env)?;
+        admin.require_auth();
+        env.storage()
+            .instance()
+            .set(&DataKey::PendingAdmin, &new_admin);
+        extend_instance(env);
+        Ok(())
+    }
+
+    /// Completes admin handoff when signed by the nominated address.
+    pub fn accept_admin(env: &Env) -> Result<(), RepRegistryError> {
+        let pending: Address = env
+            .storage()
+            .instance()
+            .get(&DataKey::PendingAdmin)
+            .ok_or(RepRegistryError::NoPendingAdmin)?;
+        pending.require_auth();
+        env.storage().instance().set(&DataKey::Admin, &pending);
+        env.storage().instance().remove(&DataKey::PendingAdmin);
         extend_instance(env);
         Ok(())
     }

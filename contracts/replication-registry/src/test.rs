@@ -161,3 +161,24 @@ fn test_certificate_event_assertions() {
     );
     assert!(client.get_certificate(&cert_id).unwrap().disputed);
 }
+
+#[test]
+fn test_nominate_and_accept_admin() {
+    let env = Env::default();
+    env.mock_all_auths();
+
+    let id = env.register(ReplicationRegistry, ());
+    let client = ReplicationRegistryClient::new(&env, &id);
+    let admin = Address::generate(&env);
+    let next_admin = Address::generate(&env);
+
+    client.initialize(&admin);
+    assert_eq!(
+        client.try_accept_admin(),
+        Err(Ok(RepRegistryError::NoPendingAdmin))
+    );
+
+    client.nominate_admin(&next_admin);
+    client.accept_admin();
+    assert_eq!(client.get_admin(), next_admin);
+}

@@ -7,7 +7,7 @@ pub mod types;
 #[cfg(test)]
 mod test;
 
-use soroban_sdk::{Address, BytesN, Env, Symbol, contract, contractimpl, symbol_short};
+use soroban_sdk::{Address, BytesN, Env, Symbol, Vec, contract, contractimpl, symbol_short};
 
 use crate::errors::RegistryError;
 use crate::events::{
@@ -53,6 +53,45 @@ fn read_admin(env: &Env) -> Result<Address, RegistryError> {
         .instance()
         .get(&DataKey::Admin)
         .ok_or(RegistryError::NotInitialized)
+}
+
+fn authorize_admin_or_steward(
+    env: &Env,
+    caller: &Address,
+    domain: &Symbol,
+) -> Result<(), RegistryError> {
+    let admin = read_admin(env)?;
+    if *caller == admin {
+        admin.require_auth();
+        return Ok(());
+    }
+    let steward_key = DataKey::DomainSteward(domain.clone());
+    let assigned: Address = env
+        .storage()
+        .persistent()
+        .get(&steward_key)
+        .ok_or(RegistryError::UnauthorizedSteward)?;
+    if assigned != *caller {
+        return Err(RegistryError::UnauthorizedSteward);
+    }
+    caller.require_auth();
+    Ok(())
+}
+
+fn update_reviewer_active(env: &Env, reviewer: Address, active: bool) -> Result<(), RegistryError> {
+    let key = DataKey::Reviewer(reviewer.clone());
+    let mut profile: ReviewerProfile = env
+        .storage()
+        .persistent()
+        .get(&key)
+        .ok_or(RegistryError::ReviewerNotFound)?;
+    profile.active = active;
+    env.storage().persistent().set(&key, &profile);
+    extend_reviewer(env, &key);
+    extend_instance(env);
+
+    ReviewerStatusUpdated { reviewer, active }.publish(env);
+    Ok(())
 }
 
 fn insert_reviewer(
@@ -242,6 +281,27 @@ impl ReviewerRegistry {
         insert_reviewer(env, reviewer, domain, affiliation_hash)
     }
 
+    /// Accredits up to 20 reviewers in a single `domain` by protocol admin or the domain's steward.
+    pub fn batch_register_reviewers(
+        env: &Env,
+        caller: Address,
+        reviewers: Vec<Address>,
+        domain: Symbol,
+        affiliation_hashes: Vec<BytesN<32>>,
+    ) -> Result<u32, RegistryError> {
+        if reviewers.len() != affiliation_hashes.len() {
+            return Err(RegistryError::LengthMismatch);
+        }
+        if reviewers.len() > 20 {
+            return Err(RegistryError::BatchTooLarge);
+        }
+        authorize_admin_or_steward(env, &caller, &domain)?;
+        for (reviewer, affiliation_hash) in reviewers.iter().zip(affiliation_hashes.iter()) {
+            insert_reviewer(env, reviewer, domain.clone(), affiliation_hash)?;
+        }
+        Ok(reviewers.len())
+    }
+
     /// Returns the delegated steward address configured for `domain`, if any.
     pub fn get_domain_steward(env: &Env, domain: Symbol) -> Option<Address> {
         let key = DataKey::DomainSteward(domain);
@@ -260,20 +320,24 @@ impl ReviewerRegistry {
     ) -> Result<(), RegistryError> {
         let admin = read_admin(env)?;
         admin.require_auth();
+        update_reviewer_active(env, reviewer, active)
+    }
 
+    /// Activates or suspends a reviewer by protocol admin or the active steward of the reviewer's domain.
+    pub fn set_reviewer_status_by_steward(
+        env: &Env,
+        caller: Address,
+        reviewer: Address,
+        active: bool,
+    ) -> Result<(), RegistryError> {
         let key = DataKey::Reviewer(reviewer.clone());
-        let mut profile: ReviewerProfile = env
+        let profile: ReviewerProfile = env
             .storage()
             .persistent()
             .get(&key)
             .ok_or(RegistryError::ReviewerNotFound)?;
-        profile.active = active;
-        env.storage().persistent().set(&key, &profile);
-        extend_reviewer(env, &key);
-        extend_instance(env);
-
-        ReviewerStatusUpdated { reviewer, active }.publish(env);
-        Ok(())
+        authorize_admin_or_steward(env, &caller, &profile.domain)?;
+        update_reviewer_active(env, reviewer, active)
     }
 
     /// Updates a reviewer's `affiliation_hash` when an institution rotates attestations.
@@ -284,28 +348,13 @@ impl ReviewerRegistry {
         reviewer: Address,
         affiliation_hash: BytesN<32>,
     ) -> Result<(), RegistryError> {
-        let admin = read_admin(env)?;
         let key = DataKey::Reviewer(reviewer.clone());
         let mut profile: ReviewerProfile = env
             .storage()
             .persistent()
             .get(&key)
             .ok_or(RegistryError::ReviewerNotFound)?;
-
-        if caller == admin {
-            admin.require_auth();
-        } else {
-            let steward_key = DataKey::DomainSteward(profile.domain.clone());
-            let assigned: Address = env
-                .storage()
-                .persistent()
-                .get(&steward_key)
-                .ok_or(RegistryError::UnauthorizedSteward)?;
-            if assigned != caller {
-                return Err(RegistryError::UnauthorizedSteward);
-            }
-            caller.require_auth();
-        }
+        authorize_admin_or_steward(env, &caller, &profile.domain)?;
 
         profile.affiliation_hash = affiliation_hash.clone();
         env.storage().persistent().set(&key, &profile);

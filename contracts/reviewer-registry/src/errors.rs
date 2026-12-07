@@ -12,4 +12,6 @@ pub enum RegistryError {
     NoPendingAdmin = 6,
     Overflow = 7,
     UnauthorizedSteward = 8,
+    BatchTooLarge = 9,
+    LengthMismatch = 10,
 }

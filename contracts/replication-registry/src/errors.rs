@@ -8,4 +8,5 @@ pub enum RepRegistryError {
     NotInitialized = 2,
     CertNotFound = 3,
     Overflow = 4,
+    NoPendingAdmin = 5,
 }

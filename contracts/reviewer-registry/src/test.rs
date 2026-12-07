@@ -259,3 +259,78 @@ fn test_update_affiliation_hash_by_admin_and_steward() {
         aff_v3
     );
 }
+
+#[test]
+fn test_steward_set_reviewer_status_and_batch_register() {
+    let env = Env::default();
+    env.mock_all_auths();
+
+    let id = env.register(ReviewerRegistry, ());
+    let client = ReviewerRegistryClient::new(&env, &id);
+    let admin = Address::generate(&env);
+    let steward_cs = Address::generate(&env);
+    let steward_econ = Address::generate(&env);
+    let r1 = Address::generate(&env);
+    let r2 = Address::generate(&env);
+    let outsider = Address::generate(&env);
+
+    client.initialize(&admin, &default_params());
+    client.set_domain_steward(&symbol_short!("CS_SYS"), &Some(steward_cs.clone()));
+    client.set_domain_steward(&symbol_short!("ECON"), &Some(steward_econ.clone()));
+
+    let aff1 = BytesN::from_array(&env, &[10u8; 32]);
+    let aff2 = BytesN::from_array(&env, &[20u8; 32]);
+
+    // Mismatched vector lengths fail cleanly
+    let mut rev_vec = soroban_sdk::Vec::new(&env);
+    rev_vec.push_back(r1.clone());
+    rev_vec.push_back(r2.clone());
+    let mut bad_affs = soroban_sdk::Vec::new(&env);
+    bad_affs.push_back(aff1.clone());
+    assert_eq!(
+        client.try_batch_register_reviewers(
+            &steward_cs,
+            &rev_vec,
+            &symbol_short!("CS_SYS"),
+            &bad_affs
+        ),
+        Err(Ok(RegistryError::LengthMismatch))
+    );
+
+    let mut affs = soroban_sdk::Vec::new(&env);
+    affs.push_back(aff1);
+    affs.push_back(aff2);
+
+    // Cross-domain steward cannot batch register into CS_SYS
+    assert_eq!(
+        client.try_batch_register_reviewers(
+            &steward_econ,
+            &rev_vec,
+            &symbol_short!("CS_SYS"),
+            &affs
+        ),
+        Err(Ok(RegistryError::UnauthorizedSteward))
+    );
+
+    // Matching steward registers cohort and can suspend/reactivate within CS_SYS only
+    let added =
+        client.batch_register_reviewers(&steward_cs, &rev_vec, &symbol_short!("CS_SYS"), &affs);
+    assert_eq!(added, 2);
+    assert_eq!(client.reviewer_count(), 2);
+    assert!(client.is_active_reviewer(&r1, &symbol_short!("CS_SYS")));
+
+    assert_eq!(
+        client.try_set_reviewer_status_by_steward(&steward_econ, &r1, &false),
+        Err(Ok(RegistryError::UnauthorizedSteward))
+    );
+    assert_eq!(
+        client.try_set_reviewer_status_by_steward(&outsider, &r1, &false),
+        Err(Ok(RegistryError::UnauthorizedSteward))
+    );
+
+    client.set_reviewer_status_by_steward(&steward_cs, &r1, &false);
+    assert!(!client.is_active_reviewer(&r1, &symbol_short!("CS_SYS")));
+
+    client.set_reviewer_status_by_steward(&steward_cs, &r1, &true);
+    assert!(client.is_active_reviewer(&r1, &symbol_short!("CS_SYS")));
+}

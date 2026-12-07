@@ -87,6 +87,7 @@ pub struct VoteRecord {
 #[derive(Clone)]
 pub enum DataKey {
     Config,
+    PendingAdmin,
     BountyCount,
     Bounty(u64),
     BountyVoters(u64),

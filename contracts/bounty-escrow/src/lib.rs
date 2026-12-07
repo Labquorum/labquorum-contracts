@@ -13,9 +13,9 @@ use soroban_sdk::{
 
 use crate::errors::EscrowError;
 use crate::events::{
-    BountyCancelled, BountyClaimed, BountyCreated, BountyExpired, BountyFinalized,
-    BountyPoolToppedUp, BountyToppedUp, ClaimSlashed, ReplicationSubmitted, SubmissionRejected,
-    VerdictCast, VerdictCommitted,
+    BountyCancelled, BountyClaimed, BountyCreated, BountyDeadlineExtended, BountyExpired,
+    BountyFinalized, BountyPoolToppedUp, BountyToppedUp, ClaimSlashed, ReplicationSubmitted,
+    SubmissionRejected, TreasuryUpdated, VerdictCast, VerdictCommitted,
 };
 use crate::types::{
     BPS_DENOMINATOR, Bounty, BountyStatus, DataKey, EscrowConfig, INSTANCE_BUMP_AMOUNT,
@@ -560,6 +560,47 @@ impl BountyEscrow {
         Ok(())
     }
 
+    /// Starts a two-step admin transfer by nominating a pending admin.
+    pub fn nominate_admin(env: &Env, new_admin: Address) -> Result<(), EscrowError> {
+        let cfg = read_config(env)?;
+        cfg.admin.require_auth();
+        env.storage()
+            .instance()
+            .set(&DataKey::PendingAdmin, &new_admin);
+        extend_instance(env);
+        Ok(())
+    }
+
+    /// Completes admin handoff when signed by the nominated address.
+    pub fn accept_admin(env: &Env) -> Result<(), EscrowError> {
+        let pending: Address = env
+            .storage()
+            .instance()
+            .get(&DataKey::PendingAdmin)
+            .ok_or(EscrowError::NoPendingAdmin)?;
+        pending.require_auth();
+        let mut cfg = read_config(env)?;
+        cfg.admin = pending;
+        env.storage().instance().set(&DataKey::Config, &cfg);
+        env.storage().instance().remove(&DataKey::PendingAdmin);
+        extend_instance(env);
+        Ok(())
+    }
+
+    /// Updates the protocol treasury address that receives pool rounding dust.
+    pub fn update_treasury(env: &Env, new_treasury: Address) -> Result<(), EscrowError> {
+        let mut cfg = read_config(env)?;
+        cfg.admin.require_auth();
+        cfg.treasury = new_treasury.clone();
+        env.storage().instance().set(&DataKey::Config, &cfg);
+        extend_instance(env);
+        TreasuryUpdated {
+            treasury: new_treasury,
+        }
+        .publish(env);
+        Ok(())
+    }
+
     /// Locks `reward_amount + reviewer_pool` tokens and creates an `Open` replication bounty.
     ///
     /// # Example
@@ -684,6 +725,42 @@ impl BountyEscrow {
             return Err(EscrowError::InvalidAmount);
         }
         apply_bounty_top_up(env, sponsor, bounty_id, reward_delta, pool_delta)
+    }
+
+    /// Extends `claim_deadline` on an unclaimed `Open` bounty so sponsors avoid re-escrowing.
+    pub fn extend_claim_deadline(
+        env: &Env,
+        sponsor: Address,
+        bounty_id: u64,
+        new_deadline: u64,
+    ) -> Result<(), EscrowError> {
+        let _cfg = read_config(env)?;
+        let mut bounty = read_bounty(env, bounty_id)?;
+        if bounty.status != BountyStatus::Open {
+            return Err(EscrowError::InvalidStatus);
+        }
+        if bounty.sponsor != sponsor {
+            return Err(EscrowError::UnauthorizedClaimant);
+        }
+        let now = env.ledger().timestamp();
+        if new_deadline <= bounty.claim_deadline || new_deadline <= now {
+            return Err(EscrowError::InvalidDeadline);
+        }
+        sponsor.require_auth();
+
+        let old_deadline = bounty.claim_deadline;
+        bounty.claim_deadline = new_deadline;
+        save_bounty(env, &bounty);
+        extend_instance(env);
+
+        BountyDeadlineExtended {
+            bounty_id,
+            sponsor,
+            old_deadline,
+            new_deadline,
+        }
+        .publish(env);
+        Ok(())
     }
 
     /// Cancels an unclaimed `Open` bounty and refunds sponsor escrow.
@@ -969,6 +1046,27 @@ impl BountyEscrow {
             extend_persistent(env, &key);
         }
         commit
+    }
+
+    /// Returns reviewer addresses that currently hold an unrevealed commitment for `bounty_id`.
+    pub fn get_committers(env: &Env, bounty_id: u64) -> Vec<Address> {
+        let committers_key = DataKey::BountyCommitters(bounty_id);
+        let committers: Vec<Address> = env
+            .storage()
+            .persistent()
+            .get(&committers_key)
+            .unwrap_or_else(|| Vec::new(env));
+        let mut pending = Vec::new(env);
+        for committer in committers.iter() {
+            if env
+                .storage()
+                .persistent()
+                .has(&DataKey::VerdictCommit(bounty_id, committer.clone()))
+            {
+                pending.push_back(committer);
+            }
+        }
+        pending
     }
 
     /// Refunds expired `Open` or unreviewed `Submitted` bounties back to sponsor and claimant.

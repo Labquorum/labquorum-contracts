@@ -968,3 +968,101 @@ fn test_get_bounties_by_status_pagination() {
     assert_eq!(claimed.len(), 1);
     assert_eq!(claimed.get(0).unwrap().id, id2);
 }
+
+#[test]
+fn test_extend_claim_deadline_and_admin_governance() {
+    let h = setup();
+    let artifact = BytesN::from_array(&h.env, &[95u8; 32]);
+    let now = h.env.ledger().timestamp();
+    let orig_deadline = now + 5 * 86_400;
+
+    let id = h.escrow.create_bounty(
+        &h.sponsor,
+        &String::from_str(&h.env, "Extendable Open Bounty"),
+        &artifact,
+        &String::from_str(&h.env, "ipfs://rubric-ext"),
+        &symbol_short!("CS_SYS"),
+        &40_0000000,
+        &10_0000000,
+        &2u32,
+        &orig_deadline,
+    );
+
+    // Non-sponsor and shorter/equal deadlines must fail
+    assert_eq!(
+        h.escrow
+            .try_extend_claim_deadline(&h.claimant, &id, &(orig_deadline + 86_400)),
+        Err(Ok(EscrowError::UnauthorizedClaimant))
+    );
+    assert_eq!(
+        h.escrow
+            .try_extend_claim_deadline(&h.sponsor, &id, &orig_deadline),
+        Err(Ok(EscrowError::InvalidDeadline))
+    );
+
+    let new_deadline = orig_deadline + 14 * 86_400;
+    h.escrow
+        .extend_claim_deadline(&h.sponsor, &id, &new_deadline);
+    assert_eq!(
+        h.escrow.get_bounty(&id).unwrap().claim_deadline,
+        new_deadline
+    );
+
+    // Admin handoff & treasury rotation
+    let new_admin = Address::generate(&h.env);
+    let new_treasury = Address::generate(&h.env);
+    assert_eq!(
+        h.escrow.try_accept_admin(),
+        Err(Ok(EscrowError::NoPendingAdmin))
+    );
+    h.escrow.nominate_admin(&new_admin);
+    h.escrow.accept_admin();
+    h.escrow.update_treasury(&new_treasury);
+    let cfg = h.escrow.get_config();
+    assert_eq!(cfg.admin, new_admin);
+    assert_eq!(cfg.treasury, new_treasury);
+}
+
+#[test]
+fn test_get_committers_tracks_unrevealed_only() {
+    let h = setup();
+    let artifact = BytesN::from_array(&h.env, &[96u8; 32]);
+    let report = BytesN::from_array(&h.env, &[97u8; 32]);
+    let notes = BytesN::from_array(&h.env, &[98u8; 32]);
+    let salt1 = BytesN::from_array(&h.env, &[99u8; 32]);
+    let salt2 = BytesN::from_array(&h.env, &[100u8; 32]);
+    let now = h.env.ledger().timestamp();
+
+    let id = h.escrow.create_bounty(
+        &h.sponsor,
+        &String::from_str(&h.env, "Committer Queue Lab"),
+        &artifact,
+        &String::from_str(&h.env, "ipfs://rubric-cq"),
+        &symbol_short!("CS_SYS"),
+        &40_0000000,
+        &10_0000000,
+        &2u32,
+        &(now + 10 * 86_400),
+    );
+    h.escrow.claim_bounty(&h.claimant, &id);
+    h.escrow.submit_replication(
+        &h.claimant,
+        &id,
+        &report,
+        &String::from_str(&h.env, "ipfs://rep-cq"),
+    );
+
+    let c1 = test_commit_digest(&h.env, 1, &notes, &salt1);
+    let c2 = test_commit_digest(&h.env, 1, &notes, &salt2);
+    h.escrow.commit_verdict(&h.r1, &id, &c1);
+    h.escrow.commit_verdict(&h.r2, &id, &c2);
+
+    let both = h.escrow.get_committers(&id);
+    assert_eq!(both.len(), 2);
+
+    h.escrow
+        .reveal_verdict(&h.r1, &id, &VerdictOutcome::Reproduced, &notes, &salt1);
+    let remaining = h.escrow.get_committers(&id);
+    assert_eq!(remaining.len(), 1);
+    assert_eq!(remaining.get(0).unwrap(), h.r2);
+}

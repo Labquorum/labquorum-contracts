@@ -34,6 +34,7 @@ pub struct ReplicationCertificate {
 #[derive(Clone)]
 pub enum DataKey {
     Admin,
+    PendingAdmin,
     EscrowContract,
     CertCount,
     Cert(u64),

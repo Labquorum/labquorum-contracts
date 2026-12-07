@@ -120,3 +120,23 @@ Update `deployments/testnet.json`, `README.md`, `labquorum-indexer/.env.example`
      --notes_hash <64_HEX_NOTES> \
      --salt <64_HEX_SALT>
    ```
+
+6. **v0.4.0 Governance & Queue Helpers (`extend_claim_deadline`, `set_reviewer_status_by_steward`, `batch_register_reviewers`, `get_committers`)**:
+
+   ```bash
+   stellar contract invoke \
+     --id "$BOUNTY_ESCROW_CONTRACT_ID" \
+     --source "${STELLAR_IDENTITY:-labquorum-deployer}" \
+     --network "${STELLAR_NETWORK:-testnet}" -- \
+     extend_claim_deadline \
+     --sponsor "$(stellar keys address "${STELLAR_IDENTITY:-labquorum-deployer}")" \
+     --bounty_id 2 \
+     --new_deadline <FUTURE_UNIX_TIMESTAMP>
+
+   stellar contract invoke \
+     --id "$BOUNTY_ESCROW_CONTRACT_ID" \
+     --source "${STELLAR_IDENTITY:-labquorum-deployer}" \
+     --network "${STELLAR_NETWORK:-testnet}" \
+     --send=no -- \
+     get_committers --bounty_id <BOUNTY_ID>
+   ```

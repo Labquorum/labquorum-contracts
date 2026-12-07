@@ -26,4 +26,5 @@ pub enum EscrowError {
     AlreadyCommitted = 20,
     CommitmentMissing = 21,
     InvalidCommitment = 22,
+    NoPendingAdmin = 23,
 }
