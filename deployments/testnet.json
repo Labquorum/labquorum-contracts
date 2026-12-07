@@ -1,19 +1,21 @@
 {
+  "version": "0.4.0",
+  "deployedAt": "2026-12-07",
   "network": "Test SDF Network ; September 2015",
   "rpcUrl": "https://soroban-testnet.stellar.org",
   "horizonUrl": "https://horizon-testnet.stellar.org",
   "deployer": "GDSXVE5PUV2OU3D2AFG5WHHRVA354RAEGUGIMHNK57UOMOXQA5ATDJQN",
   "contracts": {
-    "reviewerRegistry": "CB5K73PKOA7ODCNP53PS64ME5R4VFKILT577IKTNNKSQRP344AFHWOCF",
-    "replicationRegistry": "CDAP3W3VQTTBBPE5VIS3POKPBPHALF26KYJUPCCBPRNXBLQHT5GHHFDV",
-    "bountyEscrow": "CDOM3BBCQ3PAODJLF77S4D2VUCYPWKS5LJ47ERNH7CB65KX7RHZZNNLT",
-    "testFaucet": "CALUO3SDSOKJVAJXOIU2F4RUB74GXRU427RKNIOCZHADWE3EDJPGHEGX"
+    "reviewerRegistry": "CCMLTSBQC7VM5HSCSBBWTXAKGTW6O4PVYLIZCUTOQF3QF2C32PRTG2OY",
+    "replicationRegistry": "CBU7WG3JMWI2FZCAMULLCVINWCKJC2KV4ANKNFY3MPVRFJZTPABNJXRR",
+    "bountyEscrow": "CC6NKALATRV6SQKC57JPBLIH2OZSY6YZ63X3BJJWPNVJCXE27FQJ3R3S",
+    "testFaucet": "CCNQRNGWP7H3KSYOLVPEMOITD6BAC3SKVGJWF3UVW4RLL5WPSZ7Q2W3X"
   },
   "seededVerification": {
     "bountyId1Status": "Finalized",
     "certificateId1": 1,
     "artifactHash1": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
-    "settlementTx": "17f7d3e1bbe90748f563da5a659a2f65df8ba304e064ba295e8c77e2df598367",
+    "settlementTx": "23cd89c8115d4636a9344f185896369d7c90117499b89aca7c1afc68b9985a11",
     "bountyId2Status": "Open"
   }
 }
