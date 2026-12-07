@@ -14,10 +14,7 @@ use soroban_sdk::{
 };
 
 use crate::errors::RepRegistryError;
-use crate::events::{
-    CertificateDisputed, CertificateMinted, ChallengeBondSettled, ChallengeBondUpdated,
-    ChallengeOpened, ChallengeResolved, ContractUpgraded,
-};
+use crate::events::{AdminNominated, AdminTransferred, CertificateDisputed, CertificateMinted, ChallengeBondSettled, ChallengeBondUpdated, ChallengeOpened, ChallengeResolved, EscrowUpdated, ReviewerRegistryUpdated, ContractUpgraded};
 use crate::types::{
     CHALLENGE_WINDOW_SECS, CertificateChallenge, ChallengeBond, ChallengeBondConfig,
     ChallengeStatus, DataKey, INSTANCE_BUMP_AMOUNT, INSTANCE_LIFETIME_THRESHOLD,
@@ -113,6 +110,7 @@ impl ReplicationRegistry {
             .instance()
             .set(&DataKey::PendingAdmin, &new_admin);
         extend_instance(env);
+        AdminNominated { nominee: new_admin }.publish(env);
         Ok(())
     }
 
@@ -124,9 +122,11 @@ impl ReplicationRegistry {
             .get(&DataKey::PendingAdmin)
             .ok_or(RepRegistryError::NoPendingAdmin)?;
         pending.require_auth();
+        let previous = read_admin(env)?;
         env.storage().instance().set(&DataKey::Admin, &pending);
         env.storage().instance().remove(&DataKey::PendingAdmin);
         extend_instance(env);
+        AdminTransferred { previous, new_admin: pending }.publish(env);
         Ok(())
     }
 
@@ -155,6 +155,7 @@ impl ReplicationRegistry {
             .instance()
             .set(&DataKey::EscrowContract, &escrow);
         extend_instance(env);
+        EscrowUpdated { escrow }.publish(env);
         Ok(())
     }
 
@@ -303,6 +304,7 @@ impl ReplicationRegistry {
             .instance()
             .set(&DataKey::ReviewerRegistry, &registry);
         extend_instance(env);
+        ReviewerRegistryUpdated { registry }.publish(env);
         Ok(())
     }
 

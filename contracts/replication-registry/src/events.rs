@@ -51,6 +51,36 @@ pub struct ChallengeResolved {
     pub upheld: bool,
 }
 
+#[contractevent]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct AdminNominated {
+    #[topic]
+    pub nominee: Address,
+}
+
+#[contractevent]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct AdminTransferred {
+    #[topic]
+    pub previous: Address,
+    #[topic]
+    pub new_admin: Address,
+}
+
+#[contractevent]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct EscrowUpdated {
+    #[topic]
+    pub escrow: Address,
+}
+
+#[contractevent]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct ReviewerRegistryUpdated {
+    #[topic]
+    pub registry: Address,
+}
+
 /// Emitted when the admin swaps this contract's WASM in place (contract ID is preserved).
 #[contractevent]
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -85,3 +115,4 @@ pub struct ChallengeBondUpdated {
 pub struct ChallengeWindowUpdated {
     pub secs: u64,
 }
+

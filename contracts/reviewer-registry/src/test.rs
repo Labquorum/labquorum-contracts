@@ -364,3 +364,27 @@ fn test_version_and_upgrade_requires_admin() {
     let hash = soroban_sdk::BytesN::from_array(&env, &[7u8; 32]);
     assert!(client.try_upgrade(&hash).is_err());
 }
+
+#[test]
+fn test_admin_event_emission() {
+    let env = Env::default();
+    env.mock_all_auths();
+    let id = env.register(ReviewerRegistry, ());
+    let client = ReviewerRegistryClient::new(&env, &id);
+    let admin = Address::generate(&env);
+    let nominee = Address::generate(&env);
+
+    client.initialize(&admin, &default_params());
+    
+    // Clear initial events
+    env.events().all();
+
+    client.nominate_admin(&nominee);
+    let events = env.events().all().filter_by_contract(&id);
+    assert_eq!(events.events().len(), 1);
+    
+    client.accept_admin();
+    let events = env.events().all().filter_by_contract(&id);
+    assert_eq!(events.events().len(), 1); // accept_admin event
+}
+
