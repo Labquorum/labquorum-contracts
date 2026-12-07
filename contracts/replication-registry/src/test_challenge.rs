@@ -1,3 +1,4 @@
+
 use soroban_sdk::{
     Address, BytesN, Env, String, Symbol, symbol_short,
     testutils::{Address as _, Ledger as _},
@@ -27,6 +28,7 @@ fn setup<'a>() -> Setup<'a> {
     let escrow = Address::generate(&env);
     let replicator = Address::generate(&env);
     client.initialize(&admin);
+    client.set_escrow(&Address::generate(&env));
     client.set_escrow(&escrow);
 
     client.mint_certificate(
@@ -284,4 +286,95 @@ fn test_challenge_bond_config_guards() {
             .try_set_challenge_bond(&token.address, &10)
             .is_err()
     );
+}
+
+
+#[test]
+fn test_challenge_window_configuration() {
+    let env = Env::default();
+    env.mock_all_auths();
+    let admin = Address::generate(&env);
+    let replicator = Address::generate(&env);
+    let challenger = Address::generate(&env);
+
+    let contract_id = env.register_contract(None, ReplicationRegistry);
+    let client = ReplicationRegistryClient::new(&env, &contract_id);
+    client.initialize(&admin);
+    client.set_escrow(&Address::generate(&env));
+
+    // Default window
+    assert_eq!(client.get_challenge_window(), 2_592_000);
+
+    // Update window (admin)
+    client.set_challenge_window(&86_400); // 1 day
+    assert_eq!(client.get_challenge_window(), 86_400);
+
+    // Update window outside bounds
+    let res = client.try_set_challenge_window(&86_399);
+    assert_eq!(res.unwrap_err(), Ok(RepRegistryError::InvalidChallengeWindow));
+
+    let res = client.try_set_challenge_window(&15_552_001);
+    assert_eq!(res.unwrap_err(), Ok(RepRegistryError::InvalidChallengeWindow));
+
+    // Mint a certificate
+    let issued_at = 100_000;
+    env.ledger().set_timestamp(issued_at);
+
+    client.mint_certificate(
+        &1,
+        &BytesN::from_array(&env, &[0; 32]),
+        &String::from_str(&env, "ipfs://artifact"),
+        &BytesN::from_array(&env, &[0; 32]),
+        &String::from_str(&env, "ipfs://report"),
+        &Symbol::new(&env, "biotech"),
+        &replicator,
+        &VerdictOutcome::Reproduced,
+        &10,
+    );
+
+    // Advance time within window
+    env.ledger().set_timestamp(issued_at + 86_000);
+    client.open_challenge(&challenger, &1, &BytesN::from_array(&env, &[0; 32]), &String::from_str(&env, "ipfs://ev"));
+
+    // Shrink window - already issued certs are affected by current config
+    let cert_id_2 = 2;
+    client.mint_certificate(
+        &2,
+        &BytesN::from_array(&env, &[0; 32]),
+        &String::from_str(&env, "ipfs://artifact"),
+        &BytesN::from_array(&env, &[0; 32]),
+        &String::from_str(&env, "ipfs://report"),
+        &Symbol::new(&env, "biotech"),
+        &replicator,
+        &VerdictOutcome::Reproduced,
+        &10,
+    );
+
+    client.set_challenge_window(&(3600 * 24 * 40)); // 40 days
+    
+    // Advance 35 days
+    env.ledger().set_timestamp(issued_at + 3600 * 24 * 35);
+    // Should pass with 40-day window
+    client.open_challenge(&challenger, &cert_id_2, &BytesN::from_array(&env, &[0; 32]), &String::from_str(&env, "ipfs://ev"));
+
+    // Shrink to 2 days
+    client.set_challenge_window(&(3600 * 24 * 2));
+    
+    let cert_id_3 = 3;
+    client.mint_certificate(
+        &3,
+        &BytesN::from_array(&env, &[0; 32]),
+        &String::from_str(&env, "ipfs://artifact"),
+        &BytesN::from_array(&env, &[0; 32]),
+        &String::from_str(&env, "ipfs://report"),
+        &Symbol::new(&env, "biotech"),
+        &replicator,
+        &VerdictOutcome::Reproduced,
+        &10,
+    );
+
+    // Advance 3 days
+    env.ledger().set_timestamp(env.ledger().timestamp() + 3600 * 24 * 3);
+    let res = client.try_open_challenge(&challenger, &cert_id_3, &BytesN::from_array(&env, &[0; 32]), &String::from_str(&env, "ipfs://ev"));
+    assert_eq!(res.unwrap_err(), Ok(RepRegistryError::ChallengeWindowClosed));
 }

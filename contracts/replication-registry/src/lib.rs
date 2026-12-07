@@ -360,6 +360,34 @@ impl ReplicationRegistry {
     /// Allowed within [`CHALLENGE_WINDOW_SECS`] of issuance, by anyone except the certificate's
     /// replicator, while no other challenge is open and the certificate is not already disputed.
     /// When a challenge bond is configured, the challenger must authorize transferring it here.
+
+    /// Returns the challenge window in seconds. Defaults to [`CHALLENGE_WINDOW_SECS`].
+    pub fn get_challenge_window(env: &Env) -> u64 {
+        env.storage()
+            .instance()
+            .get(&DataKey::ChallengeWindow)
+            .unwrap_or(CHALLENGE_WINDOW_SECS)
+    }
+
+    /// Sets the challenge window in seconds. Restricted to admin.
+    /// Values must be between 1 day and 180 days inclusive.
+    pub fn set_challenge_window(env: &Env, secs: u64) -> Result<(), RepRegistryError> {
+        let admin = read_admin(env)?;
+        admin.require_auth();
+
+        const MIN_WINDOW: u64 = 86_400; // 1 day
+        const MAX_WINDOW: u64 = 15_552_000; // 180 days
+
+        if secs < MIN_WINDOW || secs > MAX_WINDOW {
+            return Err(RepRegistryError::InvalidChallengeWindow);
+        }
+
+        env.storage().instance().set(&DataKey::ChallengeWindow, &secs);
+        events::ChallengeWindowUpdated { secs }.publish(env);
+
+        Ok(())
+    }
+
     pub fn open_challenge(
         env: &Env,
         challenger: Address,
@@ -376,7 +404,7 @@ impl ReplicationRegistry {
             return Err(RepRegistryError::CertAlreadyDisputed);
         }
         let now = env.ledger().timestamp();
-        if now > cert.issued_at.saturating_add(CHALLENGE_WINDOW_SECS) {
+        if now > cert.issued_at.saturating_add(Self::get_challenge_window(env)) {
             return Err(RepRegistryError::ChallengeWindowClosed);
         }
         if evidence_uri.is_empty() || evidence_uri.len() > MAX_EVIDENCE_URI_LEN {
