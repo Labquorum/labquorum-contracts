@@ -125,6 +125,12 @@ fn insert_reviewer(
     env.storage()
         .instance()
         .set(&DataKey::ReviewerCount, &next_count);
+
+    // Map index to reviewer for pagination
+    let index_key = DataKey::ReviewersPaginated(count);
+    env.storage().persistent().set(&index_key, &reviewer);
+    extend_reviewer(env, &index_key);
+
     extend_instance(env);
 
     ReviewerRegistered {
@@ -463,5 +469,27 @@ impl ReviewerRegistry {
             .instance()
             .get(&DataKey::ReviewerCount)
             .unwrap_or(0)
+    }
+
+    /// Returns up to 25 reviewer profiles starting from 0-based `offset`.
+    pub fn get_reviewers_paginated(env: &Env, offset: u64, limit: u32) -> Vec<ReviewerProfile> {
+        let mut out = Vec::new(env);
+        let total = Self::reviewer_count(env);
+        if offset >= total || limit == 0 {
+            return out;
+        }
+        let capped = if limit > 25 { 25u64 } else { u64::from(limit) };
+        let start = offset;
+        let end = start.saturating_add(capped).min(total);
+        for i in start..end {
+            let index_key = DataKey::ReviewersPaginated(i);
+            if let Some(reviewer_addr) = env.storage().persistent().get::<DataKey, Address>(&index_key) {
+                extend_reviewer(env, &index_key);
+                if let Some(profile) = Self::get_reviewer(env, reviewer_addr) {
+                    out.push_back(profile);
+                }
+            }
+        }
+        out
     }
 }

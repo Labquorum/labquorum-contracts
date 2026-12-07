@@ -44,6 +44,45 @@ fn test_initialize_and_register_reviewer() {
 }
 
 #[test]
+fn test_reviewer_pagination() {
+    let env = Env::default();
+    env.mock_all_auths();
+
+    let id = env.register(ReviewerRegistry, ());
+    let client = ReviewerRegistryClient::new(&env, &id);
+
+    let admin = Address::generate(&env);
+    client.initialize(&admin, &default_params());
+
+    let aff = BytesN::from_array(&env, &[1u8; 32]);
+    let mut reviewers = soroban_sdk::Vec::new(&env);
+    for _ in 0..5 {
+        let r = Address::generate(&env);
+        reviewers.push_back(r.clone());
+        client.register_reviewer(&r, &symbol_short!("TEST"), &aff);
+    }
+
+    assert_eq!(client.reviewer_count(), 5);
+
+    // Page 1: 0-3
+    let page1 = client.get_reviewers_paginated(&0, &3);
+    assert_eq!(page1.len(), 3);
+    assert_eq!(page1.get(0).unwrap().reviewer, reviewers.get(0).unwrap());
+    assert_eq!(page1.get(1).unwrap().reviewer, reviewers.get(1).unwrap());
+    assert_eq!(page1.get(2).unwrap().reviewer, reviewers.get(2).unwrap());
+
+    // Page 2: 3-5
+    let page2 = client.get_reviewers_paginated(&3, &3);
+    assert_eq!(page2.len(), 2);
+    assert_eq!(page2.get(0).unwrap().reviewer, reviewers.get(3).unwrap());
+    assert_eq!(page2.get(1).unwrap().reviewer, reviewers.get(4).unwrap());
+
+    // Offset beyond count
+    let page3 = client.get_reviewers_paginated(&5, &3);
+    assert_eq!(page3.len(), 0);
+}
+
+#[test]
 fn test_all_domain_and_admin_handoff() {
     let env = Env::default();
     env.mock_all_auths();

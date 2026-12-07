@@ -35,6 +35,7 @@ pub enum DataKey {
     EscrowContract,
     Params,
     ReviewerCount,
+    ReviewersPaginated(u64),
     Reviewer(Address),
     DomainSteward(Symbol),
 }
