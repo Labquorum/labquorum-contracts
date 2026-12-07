@@ -5,6 +5,11 @@ pub const INSTANCE_LIFETIME_THRESHOLD: u32 = 120_960;
 pub const PERSISTENT_BUMP_AMOUNT: u32 = 1_036_800;
 pub const PERSISTENT_LIFETIME_THRESHOLD: u32 = 241_920;
 
+/// Window after issuance during which a certificate can be publicly challenged (30 days).
+pub const CHALLENGE_WINDOW_SECS: u64 = 2_592_000;
+/// Maximum byte length of a challenge evidence URI.
+pub const MAX_EVIDENCE_URI_LEN: u32 = 256;
+
 #[contracttype]
 #[derive(Copy, Clone, Debug, Eq, PartialEq)]
 pub enum VerdictOutcome {
@@ -30,6 +35,30 @@ pub struct ReplicationCertificate {
     pub disputed: bool,
 }
 
+/// Lifecycle of a public certificate challenge.
+#[contracttype]
+#[derive(Copy, Clone, Debug, Eq, PartialEq)]
+pub enum ChallengeStatus {
+    Open,
+    Upheld,
+    Rejected,
+}
+
+/// A public, evidence-backed challenge against a minted certificate.
+#[contracttype]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct CertificateChallenge {
+    pub challenge_id: u64,
+    pub cert_id: u64,
+    pub challenger: Address,
+    pub evidence_hash: BytesN<32>,
+    pub evidence_uri: String,
+    pub opened_at: u64,
+    pub status: ChallengeStatus,
+    pub resolver: Option<Address>,
+    pub resolved_at: u64,
+}
+
 #[contracttype]
 #[derive(Clone)]
 pub enum DataKey {
@@ -39,4 +68,9 @@ pub enum DataKey {
     CertCount,
     Cert(u64),
     ArtifactCerts(BytesN<32>),
+    ReviewerRegistry,
+    ChallengeCount,
+    Challenge(u64),
+    CertChallenges(u64),
+    OpenChallenge(u64),
 }

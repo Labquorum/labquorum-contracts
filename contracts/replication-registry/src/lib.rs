@@ -6,15 +6,26 @@ pub mod types;
 
 #[cfg(test)]
 mod test;
+#[cfg(test)]
+mod test_challenge;
 
-use soroban_sdk::{Address, BytesN, Env, String, Symbol, Vec, contract, contractimpl};
+use soroban_sdk::{
+    Address, BytesN, Env, String, Symbol, Vec, contract, contractclient, contractimpl,
+};
 
 use crate::errors::RepRegistryError;
-use crate::events::{CertificateDisputed, CertificateMinted};
+use crate::events::{CertificateDisputed, CertificateMinted, ChallengeOpened, ChallengeResolved};
 use crate::types::{
-    DataKey, INSTANCE_BUMP_AMOUNT, INSTANCE_LIFETIME_THRESHOLD, PERSISTENT_BUMP_AMOUNT,
+    CHALLENGE_WINDOW_SECS, CertificateChallenge, ChallengeStatus, DataKey, INSTANCE_BUMP_AMOUNT,
+    INSTANCE_LIFETIME_THRESHOLD, MAX_EVIDENCE_URI_LEN, PERSISTENT_BUMP_AMOUNT,
     PERSISTENT_LIFETIME_THRESHOLD, ReplicationCertificate, VerdictOutcome,
 };
+
+/// Minimal view of `reviewer_registry` used to authorize domain stewards.
+#[contractclient(name = "ReviewerRegistryClient")]
+pub trait ReviewerRegistryInterface {
+    fn get_domain_steward(env: Env, domain: Symbol) -> Option<Address>;
+}
 
 #[contract]
 pub struct ReplicationRegistry;
@@ -31,6 +42,42 @@ fn extend_persistent(env: &Env, key: &DataKey) {
         PERSISTENT_LIFETIME_THRESHOLD,
         PERSISTENT_BUMP_AMOUNT,
     );
+}
+
+fn read_cert(env: &Env, cert_id: u64) -> Result<ReplicationCertificate, RepRegistryError> {
+    env.storage()
+        .persistent()
+        .get(&DataKey::Cert(cert_id))
+        .ok_or(RepRegistryError::CertNotFound)
+}
+
+fn write_cert(env: &Env, cert: &ReplicationCertificate) {
+    let key = DataKey::Cert(cert.cert_id);
+    env.storage().persistent().set(&key, cert);
+    extend_persistent(env, &key);
+}
+
+fn write_challenge(env: &Env, challenge: &CertificateChallenge) {
+    let key = DataKey::Challenge(challenge.challenge_id);
+    env.storage().persistent().set(&key, challenge);
+    extend_persistent(env, &key);
+}
+
+/// Returns true when `caller` is the admin or the configured steward of `domain`.
+fn is_admin_or_steward(
+    env: &Env,
+    caller: &Address,
+    domain: &Symbol,
+) -> Result<bool, RepRegistryError> {
+    if *caller == read_admin(env)? {
+        return Ok(true);
+    }
+    let registry: Option<Address> = env.storage().instance().get(&DataKey::ReviewerRegistry);
+    if let Some(registry) = registry {
+        let steward = ReviewerRegistryClient::new(env, &registry).get_domain_steward(domain);
+        return Ok(steward.as_ref() == Some(caller));
+    }
+    Ok(false)
 }
 
 fn read_admin(env: &Env) -> Result<Address, RepRegistryError> {
@@ -168,15 +215,9 @@ impl ReplicationRegistry {
         let admin = read_admin(env)?;
         admin.require_auth();
 
-        let key = DataKey::Cert(cert_id);
-        let mut cert: ReplicationCertificate = env
-            .storage()
-            .persistent()
-            .get(&key)
-            .ok_or(RepRegistryError::CertNotFound)?;
+        let mut cert = read_cert(env, cert_id)?;
         cert.disputed = disputed;
-        env.storage().persistent().set(&key, &cert);
-        extend_persistent(env, &key);
+        write_cert(env, &cert);
         extend_instance(env);
 
         CertificateDisputed { cert_id, disputed }.publish(env);
@@ -230,6 +271,208 @@ impl ReplicationRegistry {
         env.storage()
             .instance()
             .get(&DataKey::CertCount)
+            .unwrap_or(0)
+    }
+
+    /// Binds `reviewer_registry` so domain stewards can resolve challenges in their domain.
+    pub fn set_reviewer_registry(env: &Env, registry: Address) -> Result<(), RepRegistryError> {
+        let admin = read_admin(env)?;
+        admin.require_auth();
+        env.storage()
+            .instance()
+            .set(&DataKey::ReviewerRegistry, &registry);
+        extend_instance(env);
+        Ok(())
+    }
+
+    /// Returns the bound `reviewer_registry` address, if configured.
+    pub fn get_reviewer_registry(env: &Env) -> Option<Address> {
+        env.storage().instance().get(&DataKey::ReviewerRegistry)
+    }
+
+    /// Opens a public challenge against `cert_id` with a SHA-256 evidence commitment and URI.
+    ///
+    /// Allowed within [`CHALLENGE_WINDOW_SECS`] of issuance, by anyone except the certificate's
+    /// replicator, while no other challenge is open and the certificate is not already disputed.
+    pub fn open_challenge(
+        env: &Env,
+        challenger: Address,
+        cert_id: u64,
+        evidence_hash: BytesN<32>,
+        evidence_uri: String,
+    ) -> Result<u64, RepRegistryError> {
+        challenger.require_auth();
+        let cert = read_cert(env, cert_id)?;
+        if cert.replicator == challenger {
+            return Err(RepRegistryError::SelfChallenge);
+        }
+        if cert.disputed {
+            return Err(RepRegistryError::CertAlreadyDisputed);
+        }
+        let now = env.ledger().timestamp();
+        if now > cert.issued_at.saturating_add(CHALLENGE_WINDOW_SECS) {
+            return Err(RepRegistryError::ChallengeWindowClosed);
+        }
+        if evidence_uri.is_empty() || evidence_uri.len() > MAX_EVIDENCE_URI_LEN {
+            return Err(RepRegistryError::InvalidEvidence);
+        }
+        let open_key = DataKey::OpenChallenge(cert_id);
+        if env.storage().persistent().has(&open_key) {
+            return Err(RepRegistryError::ChallengeAlreadyOpen);
+        }
+
+        let challenge_id = Self::challenge_count(env)
+            .checked_add(1)
+            .ok_or(RepRegistryError::Overflow)?;
+        env.storage()
+            .instance()
+            .set(&DataKey::ChallengeCount, &challenge_id);
+
+        let challenge = CertificateChallenge {
+            challenge_id,
+            cert_id,
+            challenger: challenger.clone(),
+            evidence_hash: evidence_hash.clone(),
+            evidence_uri: evidence_uri.clone(),
+            opened_at: now,
+            status: ChallengeStatus::Open,
+            resolver: None,
+            resolved_at: 0,
+        };
+        write_challenge(env, &challenge);
+
+        env.storage().persistent().set(&open_key, &challenge_id);
+        extend_persistent(env, &open_key);
+
+        let list_key = DataKey::CertChallenges(cert_id);
+        let mut list: Vec<u64> = env
+            .storage()
+            .persistent()
+            .get(&list_key)
+            .unwrap_or_else(|| Vec::new(env));
+        list.push_back(challenge_id);
+        env.storage().persistent().set(&list_key, &list);
+        extend_persistent(env, &list_key);
+        extend_instance(env);
+
+        ChallengeOpened {
+            challenge_id,
+            cert_id,
+            challenger,
+            evidence_hash,
+            evidence_uri,
+        }
+        .publish(env);
+
+        Ok(challenge_id)
+    }
+
+    /// Resolves an open challenge as admin or the steward of the certificate's domain.
+    ///
+    /// Upholding marks the certificate `disputed`; rejecting leaves it untouched. Either way the
+    /// certificate becomes challengeable again (until its window closes).
+    pub fn resolve_challenge(
+        env: &Env,
+        resolver: Address,
+        challenge_id: u64,
+        upheld: bool,
+    ) -> Result<(), RepRegistryError> {
+        resolver.require_auth();
+        let mut challenge =
+            Self::get_challenge(env, challenge_id).ok_or(RepRegistryError::ChallengeNotFound)?;
+        if challenge.status != ChallengeStatus::Open {
+            return Err(RepRegistryError::ChallengeNotOpen);
+        }
+        let mut cert = read_cert(env, challenge.cert_id)?;
+        if !is_admin_or_steward(env, &resolver, &cert.domain)? {
+            return Err(RepRegistryError::Unauthorized);
+        }
+
+        challenge.status = if upheld {
+            ChallengeStatus::Upheld
+        } else {
+            ChallengeStatus::Rejected
+        };
+        challenge.resolver = Some(resolver.clone());
+        challenge.resolved_at = env.ledger().timestamp();
+        write_challenge(env, &challenge);
+        env.storage()
+            .persistent()
+            .remove(&DataKey::OpenChallenge(challenge.cert_id));
+
+        if upheld {
+            cert.disputed = true;
+            write_cert(env, &cert);
+            CertificateDisputed {
+                cert_id: cert.cert_id,
+                disputed: true,
+            }
+            .publish(env);
+        }
+        extend_instance(env);
+
+        ChallengeResolved {
+            challenge_id,
+            cert_id: challenge.cert_id,
+            resolver,
+            upheld,
+        }
+        .publish(env);
+        Ok(())
+    }
+
+    /// Fetches a challenge by 1-based ID.
+    pub fn get_challenge(env: &Env, challenge_id: u64) -> Option<CertificateChallenge> {
+        let key = DataKey::Challenge(challenge_id);
+        let challenge = env.storage().persistent().get(&key);
+        if challenge.is_some() {
+            extend_persistent(env, &key);
+        }
+        challenge
+    }
+
+    /// Returns all challenge IDs ever filed against `cert_id`, oldest first.
+    pub fn get_cert_challenges(env: &Env, cert_id: u64) -> Vec<u64> {
+        env.storage()
+            .persistent()
+            .get(&DataKey::CertChallenges(cert_id))
+            .unwrap_or_else(|| Vec::new(env))
+    }
+
+    /// Returns the currently open challenge ID for `cert_id`, if any.
+    pub fn get_open_challenge(env: &Env, cert_id: u64) -> Option<u64> {
+        env.storage()
+            .persistent()
+            .get(&DataKey::OpenChallenge(cert_id))
+    }
+
+    /// Returns up to 25 challenges starting from 0-based `offset`.
+    pub fn get_challenges_paginated(
+        env: &Env,
+        offset: u64,
+        limit: u32,
+    ) -> Vec<CertificateChallenge> {
+        let mut out = Vec::new(env);
+        let total = Self::challenge_count(env);
+        if offset >= total || limit == 0 {
+            return out;
+        }
+        let capped = u64::from(limit.min(25));
+        let start = offset.saturating_add(1);
+        let end = start.saturating_add(capped).min(total.saturating_add(1));
+        for id in start..end {
+            if let Some(c) = Self::get_challenge(env, id) {
+                out.push_back(c);
+            }
+        }
+        out
+    }
+
+    /// Total number of challenges ever opened.
+    pub fn challenge_count(env: &Env) -> u64 {
+        env.storage()
+            .instance()
+            .get(&DataKey::ChallengeCount)
             .unwrap_or(0)
     }
 

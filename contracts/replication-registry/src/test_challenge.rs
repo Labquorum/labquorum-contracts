@@ -1,0 +1,204 @@
+use soroban_sdk::{
+    Address, BytesN, Env, String, Symbol, symbol_short,
+    testutils::{Address as _, Ledger as _},
+};
+
+use reviewer_registry::{ReviewerRegistry, ReviewerRegistryClient, types::ProtocolParams};
+
+use crate::errors::RepRegistryError;
+use crate::types::{CHALLENGE_WINDOW_SECS, ChallengeStatus, VerdictOutcome};
+use crate::{ReplicationRegistry, ReplicationRegistryClient};
+
+struct Setup<'a> {
+    env: Env,
+    client: ReplicationRegistryClient<'a>,
+    admin: Address,
+    replicator: Address,
+}
+
+fn setup<'a>() -> Setup<'a> {
+    let env = Env::default();
+    env.mock_all_auths();
+    env.ledger().set_timestamp(1_000_000);
+
+    let id = env.register(ReplicationRegistry, ());
+    let client = ReplicationRegistryClient::new(&env, &id);
+    let admin = Address::generate(&env);
+    let escrow = Address::generate(&env);
+    let replicator = Address::generate(&env);
+    client.initialize(&admin);
+    client.set_escrow(&escrow);
+
+    client.mint_certificate(
+        &1u64,
+        &BytesN::from_array(&env, &[1u8; 32]),
+        &String::from_str(&env, "https://github.com/example/lab"),
+        &BytesN::from_array(&env, &[2u8; 32]),
+        &String::from_str(&env, "ipfs://report"),
+        &symbol_short!("BIOMED"),
+        &replicator,
+        &VerdictOutcome::Reproduced,
+        &2u32,
+    );
+
+    Setup {
+        env,
+        client,
+        admin,
+        replicator,
+    }
+}
+
+fn evidence(env: &Env) -> (BytesN<32>, String) {
+    (
+        BytesN::from_array(env, &[9u8; 32]),
+        String::from_str(env, "ipfs://bafyevidence"),
+    )
+}
+
+#[test]
+fn test_open_and_uphold_challenge_by_admin() {
+    let s = setup();
+    let challenger = Address::generate(&s.env);
+    let (hash, uri) = evidence(&s.env);
+
+    let cid = s.client.open_challenge(&challenger, &1u64, &hash, &uri);
+    assert_eq!(cid, 1);
+    assert_eq!(s.client.challenge_count(), 1);
+    assert_eq!(s.client.get_open_challenge(&1u64), Some(1));
+
+    // A second challenge on the same certificate is blocked while one is open.
+    let other = Address::generate(&s.env);
+    assert_eq!(
+        s.client.try_open_challenge(&other, &1u64, &hash, &uri),
+        Err(Ok(RepRegistryError::ChallengeAlreadyOpen))
+    );
+
+    s.client.resolve_challenge(&s.admin, &cid, &true);
+    let c = s.client.get_challenge(&cid).unwrap();
+    assert_eq!(c.status, ChallengeStatus::Upheld);
+    assert_eq!(c.resolver, Some(s.admin.clone()));
+    assert!(s.client.get_certificate(&1u64).unwrap().disputed);
+    assert_eq!(s.client.get_open_challenge(&1u64), None);
+
+    // Disputed certificates cannot be challenged again.
+    assert_eq!(
+        s.client.try_open_challenge(&other, &1u64, &hash, &uri),
+        Err(Ok(RepRegistryError::CertAlreadyDisputed))
+    );
+    // Resolving twice fails.
+    assert_eq!(
+        s.client.try_resolve_challenge(&s.admin, &cid, &false),
+        Err(Ok(RepRegistryError::ChallengeNotOpen))
+    );
+}
+
+#[test]
+fn test_reject_challenge_allows_new_challenge() {
+    let s = setup();
+    let challenger = Address::generate(&s.env);
+    let (hash, uri) = evidence(&s.env);
+
+    let first = s.client.open_challenge(&challenger, &1u64, &hash, &uri);
+    s.client.resolve_challenge(&s.admin, &first, &false);
+    assert_eq!(
+        s.client.get_challenge(&first).unwrap().status,
+        ChallengeStatus::Rejected
+    );
+    assert!(!s.client.get_certificate(&1u64).unwrap().disputed);
+
+    let second = s.client.open_challenge(&challenger, &1u64, &hash, &uri);
+    assert_eq!(second, 2);
+    let ids = s.client.get_cert_challenges(&1u64);
+    assert_eq!(ids.len(), 2);
+    assert_eq!(s.client.get_challenges_paginated(&0u64, &10u32).len(), 2);
+    assert_eq!(s.client.get_challenges_paginated(&1u64, &10u32).len(), 1);
+}
+
+#[test]
+fn test_challenge_guards() {
+    let s = setup();
+    let challenger = Address::generate(&s.env);
+    let (hash, uri) = evidence(&s.env);
+
+    assert_eq!(
+        s.client
+            .try_open_challenge(&s.replicator, &1u64, &hash, &uri),
+        Err(Ok(RepRegistryError::SelfChallenge))
+    );
+    assert_eq!(
+        s.client
+            .try_open_challenge(&challenger, &99u64, &hash, &uri),
+        Err(Ok(RepRegistryError::CertNotFound))
+    );
+    assert_eq!(
+        s.client
+            .try_open_challenge(&challenger, &1u64, &hash, &String::from_str(&s.env, "")),
+        Err(Ok(RepRegistryError::InvalidEvidence))
+    );
+
+    let cid = s.client.open_challenge(&challenger, &1u64, &hash, &uri);
+    let stranger = Address::generate(&s.env);
+    assert_eq!(
+        s.client.try_resolve_challenge(&stranger, &cid, &true),
+        Err(Ok(RepRegistryError::Unauthorized))
+    );
+    assert_eq!(
+        s.client.try_resolve_challenge(&s.admin, &42u64, &true),
+        Err(Ok(RepRegistryError::ChallengeNotFound))
+    );
+}
+
+#[test]
+fn test_challenge_window_closes() {
+    let s = setup();
+    let challenger = Address::generate(&s.env);
+    let (hash, uri) = evidence(&s.env);
+    s.env
+        .ledger()
+        .set_timestamp(1_000_000 + CHALLENGE_WINDOW_SECS + 1);
+    assert_eq!(
+        s.client.try_open_challenge(&challenger, &1u64, &hash, &uri),
+        Err(Ok(RepRegistryError::ChallengeWindowClosed))
+    );
+}
+
+#[test]
+fn test_domain_steward_can_resolve_only_own_domain() {
+    let s = setup();
+    let rev_id = s.env.register(ReviewerRegistry, ());
+    let rev = ReviewerRegistryClient::new(&s.env, &rev_id);
+    rev.initialize(
+        &s.admin,
+        &ProtocolParams {
+            min_bond_bps: 1000,
+            min_bond_amount: 50_000_000,
+            default_quorum_k: 2,
+            claim_window_secs: 604_800,
+            review_window_secs: 432_000,
+        },
+    );
+    let biomed_steward = Address::generate(&s.env);
+    let econ_steward = Address::generate(&s.env);
+    rev.set_domain_steward(&symbol_short!("BIOMED"), &Some(biomed_steward.clone()));
+    rev.set_domain_steward(&Symbol::new(&s.env, "ECON"), &Some(econ_steward.clone()));
+
+    let challenger = Address::generate(&s.env);
+    let (hash, uri) = evidence(&s.env);
+    let cid = s.client.open_challenge(&challenger, &1u64, &hash, &uri);
+
+    // Without a bound registry, stewards have no authority.
+    assert_eq!(
+        s.client.try_resolve_challenge(&biomed_steward, &cid, &true),
+        Err(Ok(RepRegistryError::Unauthorized))
+    );
+
+    s.client.set_reviewer_registry(&rev_id);
+    assert_eq!(s.client.get_reviewer_registry(), Some(rev_id));
+    assert_eq!(
+        s.client.try_resolve_challenge(&econ_steward, &cid, &true),
+        Err(Ok(RepRegistryError::Unauthorized))
+    );
+    s.client.resolve_challenge(&biomed_steward, &cid, &true);
+    assert!(s.client.get_certificate(&1u64).unwrap().disputed);
+}

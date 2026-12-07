@@ -56,6 +56,10 @@ echo "Wiring replication_registry -> bounty_escrow..."
 stellar contract invoke --id "$REPLICATION_REGISTRY_ID" --source "$IDENTITY" --network "$NETWORK" -- \
   set_escrow --escrow "$BOUNTY_ESCROW_ID"
 
+echo "Wiring replication_registry -> reviewer_registry (steward challenge resolution)..."
+stellar contract invoke --id "$REPLICATION_REGISTRY_ID" --source "$IDENTITY" --network "$NETWORK" -- \
+  set_reviewer_registry --registry "$REVIEWER_REGISTRY_ID"
+
 echo "Initializing test_faucet..."
 stellar contract invoke --id "$TEST_FAUCET_ID" --source "$IDENTITY" --network "$NETWORK" -- \
   initialize \

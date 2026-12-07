@@ -5,7 +5,7 @@
   <img src="https://img.shields.io/badge/soroban--sdk-30.0.0-blue" alt="soroban-sdk 30.0.0" />
   <img src="https://img.shields.io/badge/rust-1.99-orange" alt="rust 1.99" />
   <img src="https://img.shields.io/badge/license-Apache--2.0-green" alt="Apache 2.0" />
-  <img src="https://img.shields.io/badge/tests-30%20passing-brightgreen" alt="30 tests passing" />
+  <img src="https://img.shields.io/badge/tests-35%20passing-brightgreen" alt="35 tests passing" />
 </p>
 
 # LabQuorum — Contracts | [Documentation](https://labquorum.github.io/labquorum-web/)
