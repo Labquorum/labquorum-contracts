@@ -1093,3 +1093,132 @@ fn test_version_and_upgrade_requires_admin() {
     let hash = soroban_sdk::BytesN::from_array(&env, &[7u8; 32]);
     assert!(client.try_upgrade(&hash).is_err());
 }
+
+
+#[test]
+fn test_non_happy_path_escrow_conservation_matrix() {
+    let h = setup();
+    let total_supply = 10_000_000_000i128 + 500_0000000i128;
+    let artifact = BytesN::from_array(&h.env, &[200u8; 32]);
+    let report = BytesN::from_array(&h.env, &[201u8; 32]);
+    let notes = BytesN::from_array(&h.env, &[202u8; 32]);
+    let salt = BytesN::from_array(&h.env, &[203u8; 32]);
+    let now = h.env.ledger().timestamp();
+
+    // Helper to assert invariant
+    let assert_inv = |h: &Harness| {
+        let b_escrow = h.token.balance(&h.escrow.address);
+        let mut sum_live = 0i128;
+        for i in 1..=20 {
+            if let Some(b) = h.escrow.get_bounty(&(i as u64)) {
+                if b.status != BountyStatus::Finalized && b.status != BountyStatus::Cancelled && b.status != BountyStatus::Expired {
+                    sum_live += b.reward_amount + b.reviewer_pool + b.claim_bond_held;
+                }
+            }
+        }
+        assert_eq!(b_escrow, sum_live, "Escrow balance must match sum of live bounty funds");
+        
+        let circulating = h.token.balance(&h.sponsor)
+            + h.token.balance(&h.claimant)
+            + h.token.balance(&h.r1)
+            + h.token.balance(&h.r2)
+            + h.token.balance(&h.r3)
+            + h.token.balance(&h.treasury)
+            + h.token.balance(&h.escrow.address);
+        assert_eq!(circulating, total_supply, "Total supply must be conserved");
+    };
+
+    // Case 1: cancel of an Open bounty (with top-ups)
+    let id1 = h.escrow.create_bounty(&h.sponsor, &String::from_str(&h.env, "Cancel Case"), &artifact, &String::from_str(&h.env, "ipfs://1"), &symbol_short!("ALL"), &100_0000000, &20_0000000, &2u32, &(now + 10 * 86_400));
+    assert_inv(&h);
+    h.escrow.top_up_bounty(&h.sponsor, &id1, &50_0000000);
+    assert_inv(&h);
+    h.escrow.cancel_bounty(&h.sponsor, &id1);
+    assert_inv(&h);
+
+    // Case 2: expire_bounty on Open
+    let id2 = h.escrow.create_bounty(&h.sponsor, &String::from_str(&h.env, "Expire Open"), &artifact, &String::from_str(&h.env, "ipfs://2"), &symbol_short!("ALL"), &100_0000000, &20_0000000, &2u32, &(now + 1 * 86_400));
+    assert_inv(&h);
+    h.env.ledger().set_timestamp(now + 1 * 86_400 + 1);
+    h.escrow.expire_bounty(&h.admin, &id2);
+    assert_inv(&h);
+
+    // Case 3: expire_bounty on unreviewed Submitted (bond refund to claimant)
+    h.env.ledger().set_timestamp(now + 2_000); // Reset time bit forward
+    let id3 = h.escrow.create_bounty(&h.sponsor, &String::from_str(&h.env, "Expire Submitted"), &artifact, &String::from_str(&h.env, "ipfs://3"), &symbol_short!("ALL"), &100_0000000, &20_0000000, &2u32, &(now + 20 * 86_400));
+    h.escrow.claim_bounty(&h.claimant, &id3);
+    assert_inv(&h);
+    h.escrow.submit_replication(&h.claimant, &id3, &report, &String::from_str(&h.env, "ipfs://3r"));
+    assert_inv(&h);
+    let b3 = h.escrow.get_bounty(&id3).unwrap();
+    h.env.ledger().set_timestamp(b3.review_expires_at + 1);
+    h.escrow.expire_bounty(&h.admin, &id3);
+    assert_inv(&h);
+
+    // Case 4: claim bond slashing (slash_expired_claim)
+    h.env.ledger().set_timestamp(now + 10_000); 
+    let id4 = h.escrow.create_bounty(&h.sponsor, &String::from_str(&h.env, "Slash Case"), &artifact, &String::from_str(&h.env, "ipfs://4"), &symbol_short!("ALL"), &100_0000000, &20_0000000, &2u32, &(now + 30 * 86_400));
+    h.escrow.claim_bounty(&h.claimant, &id4);
+    assert_inv(&h);
+    h.env.ledger().set_timestamp(h.env.ledger().timestamp() + 7 * 86_400 + 1);
+    h.escrow.slash_expired_claim(&h.admin, &id4);
+    assert_inv(&h);
+
+    // Case 5: Inconclusive outcome -> reopened
+    // Using r3 who is registered for ALL
+    h.env.ledger().set_timestamp(now + 20_000);
+    let id5 = h.escrow.create_bounty(&h.sponsor, &String::from_str(&h.env, "Inc Case"), &artifact, &String::from_str(&h.env, "ipfs://5"), &symbol_short!("ALL"), &100_0000000, &20_0000000, &2u32, &(now + 40 * 86_400));
+    h.escrow.claim_bounty(&h.claimant, &id5);
+    h.escrow.submit_replication(&h.claimant, &id5, &report, &String::from_str(&h.env, "ipfs://5r"));
+    assert_inv(&h);
+    // r3 is ALL, we need one more. r1 and r2 are CS_SYS. 
+    // Wait, the setup registers r1: CS_SYS, r2: CS_SYS, r3: ALL.
+    // If I use symbol ALL for the bounty, ONLY r3 can vote? 
+    // Let's use CS_SYS for the bounty so r1 and r2 can vote.
+    let id6 = h.escrow.create_bounty(&h.sponsor, &String::from_str(&h.env, "Inc Case CS"), &artifact, &String::from_str(&h.env, "ipfs://6"), &symbol_short!("CS_SYS"), &100_0000000, &20_0000000, &2u32, &(now + 50 * 86_400));
+    h.escrow.claim_bounty(&h.claimant, &id6);
+    h.escrow.submit_replication(&h.claimant, &id6, &report, &String::from_str(&h.env, "ipfs://6r"));
+    assert_inv(&h);
+    h.escrow.cast_verdict(&h.r1, &id6, &VerdictOutcome::Inconclusive, &notes);
+    assert_inv(&h);
+    h.escrow.cast_verdict(&h.r2, &id6, &VerdictOutcome::Inconclusive, &notes);
+    assert_inv(&h);
+    let b6 = h.escrow.get_bounty(&id6).unwrap();
+    assert_eq!(b6.status, BountyStatus::Open);
+
+    // Case 6: commit-reveal verdicts reaching finalize
+    h.env.ledger().set_timestamp(now + 100_000);
+    let id7 = h.escrow.create_bounty(
+        &h.sponsor,
+        &String::from_str(&h.env, "CR Case"),
+        &artifact,
+        &String::from_str(&h.env, "ipfs://7"),
+        &symbol_short!("CS_SYS"),
+        &100_0000000,
+        &20_0000000,
+        &2u32,
+        &(now + 150_000),
+    );
+    h.escrow.claim_bounty(&h.claimant, &id7);
+    h.escrow.submit_replication(
+        &h.claimant,
+        &id7,
+        &report,
+        &String::from_str(&h.env, "ipfs://7r"),
+    );
+    assert_inv(&h);
+    let c1 = test_commit_digest(&h.env, 1, &notes, &salt);
+    let c2 = test_commit_digest(&h.env, 1, &notes, &salt);
+    h.escrow.commit_verdict(&h.r1, &id7, &c1);
+    assert_inv(&h);
+    h.escrow.commit_verdict(&h.r2, &id7, &c2);
+    assert_inv(&h);
+    h.escrow
+        .reveal_verdict(&h.r1, &id7, &VerdictOutcome::Reproduced, &notes, &salt);
+    assert_inv(&h);
+    h.escrow
+        .reveal_verdict(&h.r2, &id7, &VerdictOutcome::Reproduced, &notes, &salt);
+    assert_inv(&h);
+    let b7 = h.escrow.get_bounty(&id7).unwrap();
+    assert_eq!(b7.status, BountyStatus::Finalized);
+}
