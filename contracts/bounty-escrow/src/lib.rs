@@ -12,11 +12,7 @@ use soroban_sdk::{
 };
 
 use crate::errors::EscrowError;
-use crate::events::{
-    BountyCancelled, BountyClaimed, BountyCreated, BountyDeadlineExtended, BountyExpired,
-    BountyFinalized, BountyPoolToppedUp, BountyToppedUp, ClaimSlashed, ContractUpgraded,
-    ReplicationSubmitted, SubmissionRejected, TreasuryUpdated, VerdictCast, VerdictCommitted,
-};
+use crate::events::{AdminNominated, AdminTransferred, BountyCancelled, BountyClaimed, BountyCreated, BountyDeadlineExtended, BountyExpired, BountyFinalized, BountyPoolToppedUp, BountyToppedUp, ClaimSlashed, ReplicationSubmitted, SubmissionRejected, TreasuryUpdated, VerdictCast, VerdictCommitted, ContractUpgraded};
 use crate::types::{
     BPS_DENOMINATOR, Bounty, BountyStatus, DataKey, EscrowConfig, INSTANCE_BUMP_AMOUNT,
     INSTANCE_LIFETIME_THRESHOLD, PERSISTENT_BUMP_AMOUNT, PERSISTENT_LIFETIME_THRESHOLD,
@@ -568,6 +564,7 @@ impl BountyEscrow {
             .instance()
             .set(&DataKey::PendingAdmin, &new_admin);
         extend_instance(env);
+        AdminNominated { nominee: new_admin }.publish(env);
         Ok(())
     }
 
@@ -580,10 +577,12 @@ impl BountyEscrow {
             .ok_or(EscrowError::NoPendingAdmin)?;
         pending.require_auth();
         let mut cfg = read_config(env)?;
-        cfg.admin = pending;
+        let previous = cfg.admin.clone();
+        cfg.admin = pending.clone();
         env.storage().instance().set(&DataKey::Config, &cfg);
         env.storage().instance().remove(&DataKey::PendingAdmin);
         extend_instance(env);
+        AdminTransferred { previous, new_admin: pending }.publish(env);
         Ok(())
     }
 

@@ -12,10 +12,7 @@ use soroban_sdk::{
 };
 
 use crate::errors::RegistryError;
-use crate::events::{
-    ContractUpgraded, ParamsUpdated, RegistryInitialized, ReviewerAffiliationUpdated,
-    ReviewerRegistered, ReviewerStatusUpdated, StewardUpdated,
-};
+use crate::events::{AdminNominated, AdminTransferred, ParamsUpdated, RegistryInitialized, ReviewerAffiliationUpdated, ReviewerRegistered, ReviewerStatusUpdated, StewardUpdated, ContractUpgraded};
 use crate::types::{
     DataKey, INSTANCE_BUMP_AMOUNT, INSTANCE_LIFETIME_THRESHOLD, PERSISTENT_BUMP_AMOUNT,
     PERSISTENT_LIFETIME_THRESHOLD, ProtocolParams, ReviewerProfile,
@@ -180,6 +177,7 @@ impl ReviewerRegistry {
             .instance()
             .set(&DataKey::PendingAdmin, &new_admin);
         extend_instance(env);
+        AdminNominated { nominee: new_admin }.publish(env);
         Ok(())
     }
 
@@ -191,9 +189,11 @@ impl ReviewerRegistry {
             .get(&DataKey::PendingAdmin)
             .ok_or(RegistryError::NoPendingAdmin)?;
         pending.require_auth();
+        let previous = env.storage().instance().get(&DataKey::Admin).ok_or(RegistryError::NotInitialized)?;
         env.storage().instance().set(&DataKey::Admin, &pending);
         env.storage().instance().remove(&DataKey::PendingAdmin);
         extend_instance(env);
+        AdminTransferred { previous, new_admin: pending }.publish(env);
         Ok(())
     }
 

@@ -14,10 +14,7 @@ use soroban_sdk::{
 };
 
 use crate::errors::RepRegistryError;
-use crate::events::{
-    CertificateDisputed, CertificateMinted, ChallengeBondSettled, ChallengeBondUpdated,
-    ChallengeOpened, ChallengeResolved, ContractUpgraded,
-};
+use crate::events::{AdminNominated, AdminTransferred, CertificateDisputed, CertificateMinted, ChallengeBondSettled, ChallengeBondUpdated, ChallengeOpened, ChallengeResolved, EscrowUpdated, ReviewerRegistryUpdated, ContractUpgraded};
 use crate::types::{
     CHALLENGE_WINDOW_SECS, CertificateChallenge, ChallengeBond, ChallengeBondConfig,
     ChallengeStatus, DataKey, INSTANCE_BUMP_AMOUNT, INSTANCE_LIFETIME_THRESHOLD,
@@ -113,6 +110,7 @@ impl ReplicationRegistry {
             .instance()
             .set(&DataKey::PendingAdmin, &new_admin);
         extend_instance(env);
+        AdminNominated { nominee: new_admin }.publish(env);
         Ok(())
     }
 
@@ -124,9 +122,11 @@ impl ReplicationRegistry {
             .get(&DataKey::PendingAdmin)
             .ok_or(RepRegistryError::NoPendingAdmin)?;
         pending.require_auth();
+        let previous = read_admin(env)?;
         env.storage().instance().set(&DataKey::Admin, &pending);
         env.storage().instance().remove(&DataKey::PendingAdmin);
         extend_instance(env);
+        AdminTransferred { previous, new_admin: pending }.publish(env);
         Ok(())
     }
 
@@ -155,6 +155,7 @@ impl ReplicationRegistry {
             .instance()
             .set(&DataKey::EscrowContract, &escrow);
         extend_instance(env);
+        EscrowUpdated { escrow }.publish(env);
         Ok(())
     }
 
@@ -303,6 +304,7 @@ impl ReplicationRegistry {
             .instance()
             .set(&DataKey::ReviewerRegistry, &registry);
         extend_instance(env);
+        ReviewerRegistryUpdated { registry }.publish(env);
         Ok(())
     }
 
@@ -360,6 +362,34 @@ impl ReplicationRegistry {
     /// Allowed within [`CHALLENGE_WINDOW_SECS`] of issuance, by anyone except the certificate's
     /// replicator, while no other challenge is open and the certificate is not already disputed.
     /// When a challenge bond is configured, the challenger must authorize transferring it here.
+
+    /// Returns the challenge window in seconds. Defaults to [`CHALLENGE_WINDOW_SECS`].
+    pub fn get_challenge_window(env: &Env) -> u64 {
+        env.storage()
+            .instance()
+            .get(&DataKey::ChallengeWindow)
+            .unwrap_or(CHALLENGE_WINDOW_SECS)
+    }
+
+    /// Sets the challenge window in seconds. Restricted to admin.
+    /// Values must be between 1 day and 180 days inclusive.
+    pub fn set_challenge_window(env: &Env, secs: u64) -> Result<(), RepRegistryError> {
+        let admin = read_admin(env)?;
+        admin.require_auth();
+
+        const MIN_WINDOW: u64 = 86_400; // 1 day
+        const MAX_WINDOW: u64 = 15_552_000; // 180 days
+
+        if secs < MIN_WINDOW || secs > MAX_WINDOW {
+            return Err(RepRegistryError::InvalidChallengeWindow);
+        }
+
+        env.storage().instance().set(&DataKey::ChallengeWindow, &secs);
+        events::ChallengeWindowUpdated { secs }.publish(env);
+
+        Ok(())
+    }
+
     pub fn open_challenge(
         env: &Env,
         challenger: Address,
@@ -376,7 +406,7 @@ impl ReplicationRegistry {
             return Err(RepRegistryError::CertAlreadyDisputed);
         }
         let now = env.ledger().timestamp();
-        if now > cert.issued_at.saturating_add(CHALLENGE_WINDOW_SECS) {
+        if now > cert.issued_at.saturating_add(Self::get_challenge_window(env)) {
             return Err(RepRegistryError::ChallengeWindowClosed);
         }
         if evidence_uri.is_empty() || evidence_uri.len() > MAX_EVIDENCE_URI_LEN {
