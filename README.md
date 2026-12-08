@@ -75,3 +75,7 @@ See [CONTRIBUTING.md](CONTRIBUTING.md) and [SECURITY.md](SECURITY.md).
 <a href="https://github.com/Labquorum/labquorum-contracts/graphs/contributors">
   <img src="https://contrib.rocks/image?repo=Labquorum/labquorum-contracts" alt="Contributors" />
 </a>
+
+
+## Documentation
+- [Contract Error Reference](docs/errors.md)
