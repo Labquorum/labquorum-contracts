@@ -91,4 +91,5 @@ pub enum DataKey {
     OpenChallenge(u64),
     ChallengeBondConfig,
     ChallengeBond(u64),
+    ChallengeWindow,
 }
