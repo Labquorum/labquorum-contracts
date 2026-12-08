@@ -18,4 +18,5 @@ pub enum RepRegistryError {
     SelfChallenge = 12,
     CertAlreadyDisputed = 13,
     InvalidBond = 14,
+    InvalidChallengeWindow = 15,
 }

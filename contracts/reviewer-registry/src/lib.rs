@@ -12,10 +12,7 @@ use soroban_sdk::{
 };
 
 use crate::errors::RegistryError;
-use crate::events::{
-    ContractUpgraded, ParamsUpdated, RegistryInitialized, ReviewerAffiliationUpdated,
-    ReviewerRegistered, ReviewerStatusUpdated, StewardUpdated,
-};
+use crate::events::{AdminNominated, AdminTransferred, ParamsUpdated, RegistryInitialized, ReviewerAffiliationUpdated, ReviewerRegistered, ReviewerStatusUpdated, StewardUpdated, ContractUpgraded};
 use crate::types::{
     DataKey, INSTANCE_BUMP_AMOUNT, INSTANCE_LIFETIME_THRESHOLD, PERSISTENT_BUMP_AMOUNT,
     PERSISTENT_LIFETIME_THRESHOLD, ProtocolParams, ReviewerProfile,
@@ -128,6 +125,12 @@ fn insert_reviewer(
     env.storage()
         .instance()
         .set(&DataKey::ReviewerCount, &next_count);
+
+    // Map index to reviewer for pagination
+    let index_key = DataKey::ReviewersPaginated(count);
+    env.storage().persistent().set(&index_key, &reviewer);
+    extend_reviewer(env, &index_key);
+
     extend_instance(env);
 
     ReviewerRegistered {
@@ -180,6 +183,7 @@ impl ReviewerRegistry {
             .instance()
             .set(&DataKey::PendingAdmin, &new_admin);
         extend_instance(env);
+        AdminNominated { nominee: new_admin }.publish(env);
         Ok(())
     }
 
@@ -191,9 +195,11 @@ impl ReviewerRegistry {
             .get(&DataKey::PendingAdmin)
             .ok_or(RegistryError::NoPendingAdmin)?;
         pending.require_auth();
+        let previous = env.storage().instance().get(&DataKey::Admin).ok_or(RegistryError::NotInitialized)?;
         env.storage().instance().set(&DataKey::Admin, &pending);
         env.storage().instance().remove(&DataKey::PendingAdmin);
         extend_instance(env);
+        AdminTransferred { previous, new_admin: pending }.publish(env);
         Ok(())
     }
 
@@ -463,5 +469,27 @@ impl ReviewerRegistry {
             .instance()
             .get(&DataKey::ReviewerCount)
             .unwrap_or(0)
+    }
+
+    /// Returns up to 25 reviewer profiles starting from 0-based `offset`.
+    pub fn get_reviewers_paginated(env: &Env, offset: u64, limit: u32) -> Vec<ReviewerProfile> {
+        let mut out = Vec::new(env);
+        let total = Self::reviewer_count(env);
+        if offset >= total || limit == 0 {
+            return out;
+        }
+        let capped = if limit > 25 { 25u64 } else { u64::from(limit) };
+        let start = offset;
+        let end = start.saturating_add(capped).min(total);
+        for i in start..end {
+            let index_key = DataKey::ReviewersPaginated(i);
+            if let Some(reviewer_addr) = env.storage().persistent().get::<DataKey, Address>(&index_key) {
+                extend_reviewer(env, &index_key);
+                if let Some(profile) = Self::get_reviewer(env, reviewer_addr) {
+                    out.push_back(profile);
+                }
+            }
+        }
+        out
     }
 }
